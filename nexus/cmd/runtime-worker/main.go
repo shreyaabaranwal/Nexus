@@ -20,6 +20,10 @@ func main() {
 	}
 	defer dockerClient.Close()
 
+	if err := isolation.VerifyUserNSRemapActive(ctx, dockerClient.Raw()); err != nil {
+		log.Fatalf("isolation check failed: %v", err)
+	}
+
 	profile := isolation.DefaultProfile()
 
 	poolMgr, err := pool.NewManager(pool.Config{

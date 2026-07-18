@@ -112,11 +112,57 @@ func (m *Manager) Acquire(ctx context.Context) (Container, error) {
 	return c, nil
 }
 
+// wipeWorkspace clears /workspace before a container goes back into the
+// idle pool. This runs as root inside the container (via docker exec -u
+// root) specifically because the sandbox user doesn't own everything a
+// job might have written. If this fails for ANY reason, the caller must
+// destroy the container instead of recycling it — a failed wipe is the
+// one error path where "fail safe" means "throw the container away."
+func (m *Manager) wipeWorkspace(ctx context.Context, c Container) error {
+	execID, err := m.cfg.Docker.Raw().ContainerExecCreate(ctx, c.ID, types.ExecConfig{
+		Cmd:  []string{"sh", "-c", "rm -rf /workspace/* /workspace/.[!.]* 2>/dev/null; true"},
+		User: "root",
+	})
+	if err != nil {
+		return fmt.Errorf("wipe exec create failed: %w", err)
+	}
+	if err := m.cfg.Docker.Raw().ContainerExecStart(ctx, execID.ID, types.ExecStartCheck{}); err != nil {
+		return fmt.Errorf("wipe exec start failed: %w", err)
+	}
+	inspect, err := m.cfg.Docker.Raw().ContainerExecInspect(ctx, execID.ID)
+	if err != nil {
+		return fmt.Errorf("wipe exec inspect failed: %w", err)
+	}
+	if inspect.ExitCode != 0 {
+		return fmt.Errorf("wipe exited non-zero: %d", inspect.ExitCode)
+	}
+	return nil
+}
+
+// Release recycles the container when the wipe succeeds, or destroys it
+// when anything about that is uncertain. Recycling is an optimization;
+// tenant isolation is not negotiable in exchange for it.
 func (m *Manager) Release(ctx context.Context, c Container) error {
 	m.mu.Lock()
 	delete(m.inUse, c.ID)
 	m.mu.Unlock()
 
+	if err := m.wipeWorkspace(ctx, c); err != nil {
+		// Don't recycle a container we're not sure is clean.
+		return m.destroy(ctx, c)
+	}
+
+	if err := m.cfg.Docker.Raw().ContainerPause(ctx, c.ID); err != nil {
+		return m.destroy(ctx, c) // pause failed — also don't trust it, destroy
+	}
+
+	m.mu.Lock()
+	m.idle = append(m.idle, c)
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) destroy(ctx context.Context, c Container) error {
 	return m.cfg.Docker.Raw().ContainerRemove(ctx, c.ID, types.ContainerRemoveOptions{Force: true})
 }
 
