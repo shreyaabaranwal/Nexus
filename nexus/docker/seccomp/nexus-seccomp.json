@@ -1,0 +1,9 @@
+{
+  "defaultAction": "SCMP_ACT_ALLOW",
+  "syscalls": [
+    {
+      "names": ["ptrace", "mount", "umount2", "unshare", "keyctl", "add_key", "request_key", "init_module", "delete_module", "finit_module", "kexec_load", "kexec_file_load", "pivot_root", "process_vm_readv", "process_vm_writev", "personality"],
+      "action": "SCMP_ACT_ERRNO"
+    }
+  ]
+}
