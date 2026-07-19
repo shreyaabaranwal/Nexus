@@ -1,4 +1,4 @@
-  package ambassador
+  package main
 import (
 	"context"
 	"log"
