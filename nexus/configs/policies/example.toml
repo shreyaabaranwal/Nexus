@@ -1,0 +1,8 @@
+[policy]
+allow_commands = ["python", "pip", "bash"]
+deny_commands = ["curl", "wget"]
+max_cpu_cores = 2
+max_memory_mb = 512
+max_exec_time_s = 30
+network_access = false
+filesystem_root = "/workspace"
