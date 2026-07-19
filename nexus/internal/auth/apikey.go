@@ -17,7 +17,7 @@ type APIKey struct {
 	ID         string
 	TenantID   string
 	KeyHash    string
-	Role       string // "admin" | "agent" | "viewer" — feeds into rbac.go
+	Role       Role // admin/agent/viewer — Role type defined in rbac.go
 	CreatedAt  time.Time
 	LastUsedAt *time.Time
 	Revoked    bool
