@@ -109,3 +109,85 @@ func (w *boundedWriter) Write(p []byte) (int, error) {
 	w.written += int64(n)
 	return n, err
 }
+
+// RunStreaming behaves like Run, but additionally pushes each output
+// chunk to the given sink as it arrives — instead of the caller having
+// to wait for the entire job to finish before seeing anything. sink is
+// an interface (not *websocket.Hub directly) so this package doesn't
+// need to import websocket at all; that dependency direction matters —
+// runtime/exec is a lower-level package and shouldn't know about HTTP
+// or WebSockets.
+type StreamSink interface {
+	Send(id string, data []byte) bool
+}
+
+func (r *JobRunner) RunStreaming(ctx context.Context, c pool.Container, job Job, sink StreamSink) (Result, error) {
+	start := time.Now()
+	execID, err := r.docker.Raw().ContainerExecCreate(ctx, c.ID, types.ExecConfig{
+		Cmd:          job.Command,
+		AttachStdout: true,
+		AttachStderr: true,
+	})
+	if err != nil {
+		return Result{}, err
+	}
+
+	attach, err := r.docker.Raw().ContainerExecAttach(ctx, execID.ID, types.ExecStartCheck{})
+	if err != nil {
+		return Result{}, err
+	}
+	defer attach.Close()
+
+	stdoutBuf := &boundedWriter{limit: maxCapturedOutputBytes}
+	stderrBuf := &boundedWriter{limit: maxCapturedOutputBytes}
+
+	// streamingWriter wraps the bounded buffer so every write also gets
+	// pushed to the sink — the job's full output still ends up captured
+	// in Result exactly like Run(), but the client watching over
+	// WebSocket sees it live instead of only at the end.
+	stdoutSink := &streamingWriter{inner: stdoutBuf, sink: sink, id: job.ID}
+	stderrSink := &streamingWriter{inner: stderrBuf, sink: sink, id: job.ID}
+
+	_, err = stdcopy.StdCopy(stdoutSink, stderrSink, attach.Reader)
+	if err != nil {
+		return Result{}, err
+	}
+
+	select {
+	case <-ctx.Done():
+		return Result{}, ctx.Err()
+	default:
+	}
+
+	inspect, err := r.docker.Raw().ContainerExecInspect(ctx, execID.ID)
+	if err != nil {
+		return Result{}, err
+	}
+
+	return Result{
+		ExitCode:   inspect.ExitCode,
+		Stdout:     stdoutBuf.buf.String(),
+		Stderr:     stderrBuf.buf.String(),
+		DurationMS: time.Since(start).Milliseconds(),
+		Truncated:  stdoutBuf.truncated || stderrBuf.truncated,
+	}, nil
+}
+
+// streamingWriter forwards every Write to both the bounded capture
+// buffer (so Result still has the full output) and the live sink (so a
+// connected WebSocket client sees it immediately). A failed sink.Send
+// is not treated as an error — a disconnected/slow client shouldn't
+// fail the job itself, only lose the live view of it.
+type streamingWriter struct {
+	inner *boundedWriter
+	sink  StreamSink
+	id    string
+}
+
+func (w *streamingWriter) Write(p []byte) (int, error) {
+	n, err := w.inner.Write(p)
+	if w.sink != nil {
+		w.sink.Send(w.id, p)
+	}
+	return n, err
+}
