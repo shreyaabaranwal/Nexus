@@ -1,5 +1,4 @@
-package main
-
+  package ambassador
 import (
 	"context"
 	"log"
@@ -8,6 +7,11 @@ import (
 
 	"github.com/shreyaabaranwal/nexus/internal/api"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
+	"github.com/shreyaabaranwal/nexus/internal/policy"
+	"github.com/shreyaabaranwal/nexus/internal/runtime/docker"
+	"github.com/shreyaabaranwal/nexus/internal/runtime/exec"
+	"github.com/shreyaabaranwal/nexus/internal/runtime/isolation"
+	"github.com/shreyaabaranwal/nexus/internal/runtime/pool"
 	"github.com/shreyaabaranwal/nexus/internal/storage/postgres"
 )
 
@@ -26,10 +30,44 @@ func main() {
 	defer db.Close()
 
 	store := postgres.NewAPIKeyStore(db)
-wsStore := postgres.NewSessionStore(db)
-limiter := middleware.NewRateLimiter(5, 10)
+	wsStore := postgres.NewSessionStore(db)
+	limiter := middleware.NewRateLimiter(5, 10)
 
-router := api.NewRouter(store, wsStore, limiter)
+	// --- Runtime wiring: this is what makes /jobs actually execute code ---
+	dockerClient, err := docker.NewClient()
+	if err != nil {
+		log.Fatalf("failed to create docker client: %v", err)
+	}
+	defer dockerClient.Close()
+
+	if err := dockerClient.Ping(ctx); err != nil {
+		log.Fatalf("docker daemon not reachable: %v", err)
+	}
+
+	containerPool, err := pool.NewManager(pool.Config{
+		Docker:    dockerClient,
+		Image:     "nexus-sandbox:python311", // must exist locally — see note below
+		WarmSize:  1,
+		Isolation: isolation.DefaultProfile(),
+	})
+	if err != nil {
+		log.Fatalf("failed to initialize container pool: %v", err)
+	}
+	defer containerPool.Shutdown(ctx)
+
+	jobRunner := exec.NewJobRunner(dockerClient)
+
+	// TODO(phase3): load real per-workspace policy from workspace's assigned
+	// policy file/DB row. For now, one default policy applies to all jobs,
+	// which is enough to prove the execution path end-to-end.
+	defaultPolicy, err := policy.ParseFile("configs/policies/example.toml")
+	if err != nil {
+		log.Fatalf("failed to load default policy: %v", err)
+	}
+	// --- end runtime wiring ---
+
+	router := api.NewRouter(store, wsStore, limiter, containerPool, jobRunner, defaultPolicy)
+
 	addr := ":8080"
 	log.Printf("ambassador listening on %s", addr)
 	if err := http.ListenAndServe(addr, router); err != nil {

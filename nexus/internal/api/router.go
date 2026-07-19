@@ -1,4 +1,5 @@
 package api
+
 import (
 	"net/http"
 
@@ -6,17 +7,27 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/api/handlers"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
 	"github.com/shreyaabaranwal/nexus/internal/auth"
+	"github.com/shreyaabaranwal/nexus/internal/policy"
+	"github.com/shreyaabaranwal/nexus/internal/runtime/exec"
+	"github.com/shreyaabaranwal/nexus/internal/runtime/pool"
 	"github.com/shreyaabaranwal/nexus/internal/workspace"
 )
 
-// NewRouter wires the full middleware chain and route table. It's the
-// single place that decides "what runs before what" — order here is
-// load-bearing: RequestID must run first (so even rejected requests are
-// traceable), Auth before RateLimit (limiter reads the verified key from
-// context, not a raw header), and both before any handler.
-func NewRouter(store auth.Store, wsStore workspace.Store, limiter *middleware.RateLimiter) http.Handler {
+func NewRouter(
+	store auth.Store,
+	wsStore workspace.Store,
+	limiter *middleware.RateLimiter,
+	containerPool *pool.Manager,
+	jobRunner *exec.JobRunner,
+	defaultPolicy policy.Policy,
+) http.Handler {
 	r := chi.NewRouter()
 	wsHandler := &handlers.WorkspaceHandler{Store: wsStore}
+	jobHandler := &handlers.JobHandler{
+		Pool:   containerPool,
+		Runner: jobRunner,
+		Policy: defaultPolicy,
+	}
 
 	r.Use(middleware.RequestID)
 
@@ -36,8 +47,8 @@ func NewRouter(store auth.Store, wsStore workspace.Store, limiter *middleware.Ra
 		})
 
 		r.Route("/v1/workspaces/{workspaceID}/jobs", func(r chi.Router) {
-			r.Post("/", handlers.CreateJob)
-			r.Get("/{jobID}", handlers.GetJob)
+			r.Post("/", jobHandler.CreateJob)
+			r.Get("/{jobID}", jobHandler.GetJob)
 		})
 
 		r.Route("/v1/tasks", func(r chi.Router) {

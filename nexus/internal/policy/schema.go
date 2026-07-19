@@ -47,3 +47,36 @@ func (p Policy) Validate() error {
 	}
 	return nil
 }
+
+
+// ValidateCommand checks a job's command against this policy's allow/deny
+// lists. Only the first element (the binary/executable itself, e.g.
+// "python" in []string{"python", "script.py"}) is checked — arguments
+// aren't matched against the list, since allow_commands names programs,
+// not full invocations.
+//
+// Deny takes precedence over allow: if a command appears in both lists
+// (a misconfiguration), rejecting it is the safe default, not permitting
+// it. And if allow_commands is empty, nothing is permitted — an empty
+// allowlist means "deny everything," not "allow everything," since the
+// latter would make the field pointless to set at all.
+func ValidateCommand(p Policy, command []string) error {
+	if len(command) == 0 {
+		return fmt.Errorf("command is empty")
+	}
+	bin := command[0]
+
+	for _, denied := range p.DenyCommands {
+		if bin == denied {
+			return fmt.Errorf("command %q is explicitly denied by policy", bin)
+		}
+	}
+
+	for _, allowed := range p.AllowCommands {
+		if bin == allowed {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("command %q is not in the policy's allow_commands list", bin)
+}
