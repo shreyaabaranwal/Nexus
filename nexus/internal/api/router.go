@@ -26,11 +26,12 @@ func NewRouter(
 	r := chi.NewRouter()
 	wsHandler := &handlers.WorkspaceHandler{Store: wsStore}
 	jobHandler := &handlers.JobHandler{
-		Pool:   containerPool,
-		Runner: jobRunner,
-		Policy: defaultPolicy,
-		Hub:    hub,
-	}
+	Pool:   containerPool,
+	Runner: jobRunner,
+	Policy: defaultPolicy,
+	Hub:    hub,
+	Store:  handlers.NewJobStore(),
+}
 
 	r.Use(middleware.RequestID)
 

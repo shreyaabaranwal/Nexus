@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -15,25 +17,36 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/websocket"
 )
 
-// JobHandler holds everything a job execution needs: somewhere to get a
-// sandboxed container from, something to run commands in it, the policy
-// that decides whether a given command is even allowed to run, and the
-// hub that lets a connected WebSocket client watch output live.
 type JobHandler struct {
 	Pool   *pool.Manager
 	Runner *exec.JobRunner
 	Policy policy.Policy
 	Hub    *websocket.Hub
+	Store  *JobStore
 }
 
 type createJobRequest struct {
 	Command []string `json:"command"`
 }
 
-// CreateJob handles POST /v1/workspaces/{workspaceID}/jobs. The flow is
-// deliberately linear and fails closed at every step: auth -> RBAC ->
-// policy check -> acquire container -> run -> release container. Any
-// failure before "run" means the job never touches Docker at all.
+type createJobResponse struct {
+	JobID    string `json:"job_id"`
+	Status   string `json:"status"`
+	WatchURL string `json:"watch_url"`
+}
+
+// CreateJob handles POST /v1/workspaces/{workspaceID}/jobs. It returns
+// immediately with a job ID (async), instead of blocking until the job
+// finishes. This is what makes live streaming actually usable: the
+// client gets an ID it can connect a WebSocket to WHILE the job is
+// still running, rather than only being able to watch a job it somehow
+// already knew the ID of before creating it.
+//
+// Trade-off worth knowing: if the client connects to the WebSocket
+// even a little late, whatever output was already produced before it
+// connected is lost — Hub.Send only reaches an already-registered
+// connection. The final result is still recoverable via GetJob either
+// way, since JobStore captures it regardless of who was watching.
 func (h *JobHandler) CreateJob(w http.ResponseWriter, r *http.Request) {
 	key, ok := middleware.APIKeyFromContext(r.Context())
 	if !ok {
@@ -62,40 +75,55 @@ func (h *JobHandler) CreateJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Policy check happens BEFORE any container is touched — a rejected
-	// command should never cost a container acquisition.
 	if err := policy.ValidateCommand(h.Policy, req.Command); err != nil {
 		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(h.Policy.MaxExecTimeS)*time.Second)
+	jobID := generateJobID()
+	h.Store.Create(jobID)
+
+	// Run in the background using a fresh context (not r.Context()) —
+	// the HTTP request is about to return, so its context would be
+	// cancelled immediately after this handler exits, killing the job
+	// before it even starts.
+	go h.runJob(jobID, req.Command)
+
+	writeJSON(w, http.StatusAccepted, createJobResponse{
+		JobID:    jobID,
+		Status:   string(JobStatusRunning),
+		WatchURL: "/ws/jobs/" + jobID + "/terminal",
+	})
+}
+
+func (h *JobHandler) runJob(jobID string, command []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(h.Policy.MaxExecTimeS)*time.Second)
 	defer cancel()
 
 	container, err := h.Pool.Acquire(ctx)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to acquire sandbox container")
+		h.Store.Fail(jobID, "failed to acquire sandbox container: "+err.Error())
 		return
 	}
-	// Always release, whether the job succeeded, failed, or the handler
-	// returns early — an unreleased container is a leaked resource that
-	// silently shrinks the pool over time.
 	defer h.Pool.Release(context.Background(), container)
 
 	result, err := h.Runner.RunStreaming(ctx, container, exec.Job{
-		ID:          middleware.FromContext(r.Context()),
-		Command:     req.Command,
+		ID:          jobID,
+		Command:     command,
 		TimeoutSecs: h.Policy.MaxExecTimeS,
 	}, h.Hub)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "job execution failed: "+err.Error())
+		h.Store.Fail(jobID, err.Error())
 		return
 	}
 
-	writeJSON(w, http.StatusOK, result)
+	h.Store.Complete(jobID, result)
 }
 
-// GetJob handles GET /v1/workspaces/{workspaceID}/jobs/{jobID}.
+// GetJob handles GET /v1/workspaces/{workspaceID}/jobs/{jobID}. Now
+// genuinely implemented — it reads from JobStore instead of always
+// returning 501, so a client that missed the live stream (or wants to
+// poll instead of using WebSocket at all) can still get the result.
 func (h *JobHandler) GetJob(w http.ResponseWriter, r *http.Request) {
 	jobID := chi.URLParam(r, "jobID")
 	if jobID == "" {
@@ -103,8 +131,19 @@ func (h *JobHandler) GetJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// TODO(phase-runtime): jobs currently run synchronously and return
-	// their result immediately from CreateJob — there's no async job
-	// store yet to look up by ID. Add one if/when jobs become async.
-	writeError(w, http.StatusNotImplemented, "async job lookup not yet implemented")
+	rec, ok := h.Store.Get(jobID)
+	if !ok {
+		writeError(w, http.StatusNotFound, "job not found")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, rec)
+}
+
+func generateJobID() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "job_unknown"
+	}
+	return "job_" + hex.EncodeToString(b)
 }
