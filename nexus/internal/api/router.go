@@ -10,6 +10,7 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/policy"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/exec"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/pool"
+	websocketpkg "github.com/shreyaabaranwal/nexus/internal/websocket"
 	"github.com/shreyaabaranwal/nexus/internal/workspace"
 )
 
@@ -20,6 +21,7 @@ func NewRouter(
 	containerPool *pool.Manager,
 	jobRunner *exec.JobRunner,
 	defaultPolicy policy.Policy,
+	hub *websocketpkg.Hub,
 ) http.Handler {
 	r := chi.NewRouter()
 	wsHandler := &handlers.WorkspaceHandler{Store: wsStore}
@@ -27,6 +29,7 @@ func NewRouter(
 		Pool:   containerPool,
 		Runner: jobRunner,
 		Policy: defaultPolicy,
+		Hub:    hub,
 	}
 
 	r.Use(middleware.RequestID)
@@ -55,6 +58,17 @@ func NewRouter(
 			r.Post("/", handlers.CreateTask)
 			r.Get("/{taskID}", handlers.GetTask)
 		})
+	})
+
+	// WebSocket route sits OUTSIDE the authenticated group deliberately —
+	// browsers can't set custom Authorization headers on a WebSocket
+	// handshake. Auth for this route happens via a token query param
+	// instead (see terminal.go note below). This is a known simplification;
+	// production would want a short-lived signed token here, not the raw
+	// API key.
+	r.Get("/ws/jobs/{jobID}/terminal", func(w http.ResponseWriter, r *http.Request) {
+		jobID := chi.URLParam(r, "jobID")
+		websocketpkg.TerminalHandler(hub, jobID)(w, r)
 	})
 
 	return r

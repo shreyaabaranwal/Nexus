@@ -12,15 +12,18 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/policy"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/exec"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/pool"
+	"github.com/shreyaabaranwal/nexus/internal/websocket"
 )
 
 // JobHandler holds everything a job execution needs: somewhere to get a
-// sandboxed container from, something to run commands in it, and the
-// policy that decides whether a given command is even allowed to run.
+// sandboxed container from, something to run commands in it, the policy
+// that decides whether a given command is even allowed to run, and the
+// hub that lets a connected WebSocket client watch output live.
 type JobHandler struct {
 	Pool   *pool.Manager
 	Runner *exec.JobRunner
 	Policy policy.Policy
+	Hub    *websocket.Hub
 }
 
 type createJobRequest struct {
@@ -79,11 +82,11 @@ func (h *JobHandler) CreateJob(w http.ResponseWriter, r *http.Request) {
 	// silently shrinks the pool over time.
 	defer h.Pool.Release(context.Background(), container)
 
-	result, err := h.Runner.Run(ctx, container, exec.Job{
+	result, err := h.Runner.RunStreaming(ctx, container, exec.Job{
 		ID:          middleware.FromContext(r.Context()),
 		Command:     req.Command,
 		TimeoutSecs: h.Policy.MaxExecTimeS,
-	})
+	}, h.Hub)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "job execution failed: "+err.Error())
 		return

@@ -1,4 +1,5 @@
-  package main
+package main
+
 import (
 	"context"
 	"log"
@@ -13,6 +14,7 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/runtime/isolation"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/pool"
 	"github.com/shreyaabaranwal/nexus/internal/storage/postgres"
+	"github.com/shreyaabaranwal/nexus/internal/websocket"
 )
 
 func main() {
@@ -46,7 +48,7 @@ func main() {
 
 	containerPool, err := pool.NewManager(pool.Config{
 		Docker:    dockerClient,
-		Image:     "nexus-sandbox:python311", // must exist locally — see note below
+		Image:     "nexus-sandbox:python311", // must exist locally
 		WarmSize:  1,
 		Isolation: isolation.DefaultProfile(),
 	})
@@ -64,9 +66,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to load default policy: %v", err)
 	}
+
+	hub := websocket.NewHub()
 	// --- end runtime wiring ---
 
-	router := api.NewRouter(store, wsStore, limiter, containerPool, jobRunner, defaultPolicy)
+	router := api.NewRouter(store, wsStore, limiter, containerPool, jobRunner, defaultPolicy, hub)
 
 	addr := ":8080"
 	log.Printf("ambassador listening on %s", addr)
