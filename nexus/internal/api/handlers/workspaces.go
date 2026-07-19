@@ -12,8 +12,6 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/workspace"
 )
 
-// writeJSON is a small shared helper so every handler formats responses
-// the same way instead of each one hand-rolling its own w.Write calls.
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -24,17 +22,19 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
+// WorkspaceHandler holds the dependencies workspace endpoints need.
+// A struct with methods (not free functions) so the store can be
+// injected once at router setup instead of every handler reaching for
+// a global variable.
+type WorkspaceHandler struct {
+	Store workspace.Store
+}
+
 type createWorkspaceRequest struct {
 	WorkspaceID string `json:"workspace_id"`
 }
 
-// CreateWorkspace handles POST /v1/workspaces. It only creates the
-// session record — it does NOT start a container. That split matters:
-// starting a container is the runtime's job, triggered as a separate
-// step, which is what keeps reconciler.go able to detect and recover
-// from a crash that happens between "record created" and "container
-// running."
-func CreateWorkspace(w http.ResponseWriter, r *http.Request) {
+func (h *WorkspaceHandler) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 	key, ok := middleware.APIKeyFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "missing authenticated key in context")
@@ -58,30 +58,31 @@ func CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 
 	sess := workspace.NewSession(generateID(), key.TenantID, req.WorkspaceID)
 
-	// TODO(phase3): persist sess via a workspace.Store, once storage/postgres
-	// exposes one — for now this proves the handler + session wiring works
-	// end-to-end without blocking on the DB layer being finished.
+	if err := h.Store.CreateSession(r.Context(), sess); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to persist session")
+		return
+	}
 
 	writeJSON(w, http.StatusCreated, sess)
 }
 
-// GetWorkspace handles GET /v1/workspaces/{workspaceID}. No RBAC check —
-// read access is treated as available to all authenticated roles
-// (admin/agent/viewer) for now. If that needs to be tightened later,
-// add a PermWorkspaceRead permission and require it here.
-func GetWorkspace(w http.ResponseWriter, r *http.Request) {
-	workspaceID := chi.URLParam(r, "workspaceID")
-	if workspaceID == "" {
+func (h *WorkspaceHandler) GetWorkspace(w http.ResponseWriter, r *http.Request) {
+	sessionID := chi.URLParam(r, "workspaceID")
+	if sessionID == "" {
 		writeError(w, http.StatusBadRequest, "workspace id missing from path")
 		return
 	}
 
-	// TODO(phase3): look up the real session once workspace.Store exists.
-	writeError(w, http.StatusNotImplemented, "workspace lookup not yet implemented")
+	sess, err := h.Store.GetSession(r.Context(), sessionID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, sess)
 }
 
-// DeleteWorkspace handles DELETE /v1/workspaces/{workspaceID}.
-func DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
+func (h *WorkspaceHandler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	key, ok := middleware.APIKeyFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "missing authenticated key in context")
@@ -93,21 +94,33 @@ func DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	workspaceID := chi.URLParam(r, "workspaceID")
-	if workspaceID == "" {
+	sessionID := chi.URLParam(r, "workspaceID")
+	if sessionID == "" {
 		writeError(w, http.StatusBadRequest, "workspace id missing from path")
 		return
 	}
 
-	// TODO(phase3): transition session to StateDeleted via workspace.Store,
-	// and signal the runtime to tear down the container.
-	writeError(w, http.StatusNotImplemented, "workspace deletion not yet implemented")
+	sess, err := h.Store.GetSession(r.Context(), sessionID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	if err := sess.Transition(workspace.StateDeleted); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+
+	if err := h.Store.UpdateSession(r.Context(), sess); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update session")
+		return
+	}
+
+	// TODO(phase-runtime): signal the runtime to tear down the actual container.
+
+	writeJSON(w, http.StatusOK, sess)
 }
 
-// generateID creates a random, unguessable session ID — same crypto/rand
-// approach as requestid.go's generateRequestID, kept local here since
-// this package doesn't share one yet. If a third place ends up needing
-// this pattern, it should move to a shared internal/idgen package.
 func generateID() string {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {

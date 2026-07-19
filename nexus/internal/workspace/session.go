@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -89,4 +90,15 @@ func (s *Session) Transition(to State) error {
 // a DELETED session before even reaching the runtime.
 func (s *Session) IsTerminal() bool {
 	return len(validTransitions[s.State]) == 0
+}
+
+// Store is the persistence interface session.go depends on — same
+// pattern as auth.Store: an interface here, a concrete Postgres
+// implementation in internal/storage/postgres. Keeps workspace package
+// testable without a real DB.
+type Store interface {
+	CreateSession(ctx context.Context, s *Session) error
+	GetSession(ctx context.Context, id string) (*Session, error)
+	UpdateSession(ctx context.Context, s *Session) error
+	DeleteSession(ctx context.Context, id string) error
 }

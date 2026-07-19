@@ -1,5 +1,4 @@
 package api
-
 import (
 	"net/http"
 
@@ -7,6 +6,7 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/api/handlers"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
 	"github.com/shreyaabaranwal/nexus/internal/auth"
+	"github.com/shreyaabaranwal/nexus/internal/workspace"
 )
 
 // NewRouter wires the full middleware chain and route table. It's the
@@ -14,14 +14,12 @@ import (
 // load-bearing: RequestID must run first (so even rejected requests are
 // traceable), Auth before RateLimit (limiter reads the verified key from
 // context, not a raw header), and both before any handler.
-func NewRouter(store auth.Store, limiter *middleware.RateLimiter) http.Handler {
+func NewRouter(store auth.Store, wsStore workspace.Store, limiter *middleware.RateLimiter) http.Handler {
 	r := chi.NewRouter()
+	wsHandler := &handlers.WorkspaceHandler{Store: wsStore}
 
 	r.Use(middleware.RequestID)
 
-	// Health check stays outside the authenticated group — uptime
-	// monitors shouldn't need an API key just to confirm the service
-	// is alive.
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(`{"status":"ok"}`))
@@ -32,9 +30,9 @@ func NewRouter(store auth.Store, limiter *middleware.RateLimiter) http.Handler {
 		r.Use(limiter.RateLimit)
 
 		r.Route("/v1/workspaces", func(r chi.Router) {
-			r.Post("/", handlers.CreateWorkspace)
-			r.Get("/{workspaceID}", handlers.GetWorkspace)
-			r.Delete("/{workspaceID}", handlers.DeleteWorkspace)
+			r.Post("/", wsHandler.CreateWorkspace)
+			r.Get("/{workspaceID}", wsHandler.GetWorkspace)
+			r.Delete("/{workspaceID}", wsHandler.DeleteWorkspace)
 		})
 
 		r.Route("/v1/workspaces/{workspaceID}/jobs", func(r chi.Router) {
