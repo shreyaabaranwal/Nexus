@@ -8,6 +8,7 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/api/handlers"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
 	"github.com/shreyaabaranwal/nexus/internal/auth"
+	"github.com/shreyaabaranwal/nexus/internal/billing"
 	"github.com/shreyaabaranwal/nexus/internal/organization"
 	"github.com/shreyaabaranwal/nexus/internal/policy"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/exec"
@@ -20,6 +21,7 @@ func NewRouter(
 	store auth.Store,
 	wsStore workspace.Store,
 	orgStore organization.Store,
+	usageStore billing.Store,
 	limiter *middleware.RateLimiter,
 	containerPool *pool.Manager,
 	jobRunner *exec.JobRunner,
@@ -35,6 +37,7 @@ func NewRouter(
 		Policy: defaultPolicy,
 		Hub:    hub,
 		Store:  handlers.NewJobStore(),
+		Usage:  usageStore,
 	}
 
 	r.Use(middleware.RequestID)

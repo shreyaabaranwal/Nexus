@@ -15,9 +15,9 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/runtime/pool"
 	"github.com/shreyaabaranwal/nexus/internal/storage/postgres"
 	"github.com/shreyaabaranwal/nexus/internal/tracing"
-	"github.com/shreyaabaranwal/nexus/internal/websocket"	
+	"github.com/shreyaabaranwal/nexus/internal/websocket"
 )
- 
+
 func main() {
 	ctx := context.Background()
 
@@ -25,11 +25,13 @@ func main() {
 	if dsn == "" {
 		dsn = "postgres://nexus:nexus@localhost:5432/nexus"
 	}
-    shutdown, err := tracing.Init(ctx, "nexus-ambassador", "localhost:4318")
+
+	shutdown, err := tracing.Init(ctx, "nexus-ambassador", "localhost:4318")
 	if err != nil {
 		log.Fatalf("failed to init tracing: %v", err)
 	}
 	defer shutdown(ctx)
+
 	db, err := postgres.Connect(ctx, dsn)
 	if err != nil {
 		log.Fatalf("failed to connect to postgres: %v", err)
@@ -39,9 +41,9 @@ func main() {
 	store := postgres.NewAPIKeyStore(db)
 	wsStore := postgres.NewSessionStore(db)
 	orgStore := postgres.NewOrganizationStore(db)
+	usageStore := postgres.NewUsageStore(db)
 	limiter := middleware.NewRateLimiter(5, 10)
 
-	// --- Runtime wiring: this is what makes /jobs actually execute code ---
 	dockerClient, err := docker.NewClient()
 	if err != nil {
 		log.Fatalf("failed to create docker client: %v", err)
@@ -54,7 +56,7 @@ func main() {
 
 	containerPool, err := pool.NewManager(pool.Config{
 		Docker:    dockerClient,
-		Image:     "nexus-sandbox:python311", // must exist locally
+		Image:     "nexus-sandbox:python311",
 		WarmSize:  1,
 		Isolation: isolation.DefaultProfile(),
 	})
@@ -65,18 +67,14 @@ func main() {
 
 	jobRunner := exec.NewJobRunner(dockerClient)
 
-	// TODO(phase3): load real per-workspace policy from workspace's assigned
-	// policy file/DB row. For now, one default policy applies to all jobs,
-	// which is enough to prove the execution path end-to-end.
 	defaultPolicy, err := policy.ParseFile("configs/policies/example.toml")
 	if err != nil {
 		log.Fatalf("failed to load default policy: %v", err)
 	}
 
 	hub := websocket.NewHub()
-	// --- end runtime wiring ---
 
-	router := api.NewRouter(store, wsStore, orgStore, limiter, containerPool, jobRunner, defaultPolicy, hub)
+	router := api.NewRouter(store, wsStore, orgStore, usageStore, limiter, containerPool, jobRunner, defaultPolicy, hub)
 
 	addr := ":8080"
 	log.Printf("ambassador listening on %s", addr)

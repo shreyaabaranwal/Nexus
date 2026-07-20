@@ -5,12 +5,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
 	"github.com/shreyaabaranwal/nexus/internal/auth"
+	"github.com/shreyaabaranwal/nexus/internal/billing"
 	"github.com/shreyaabaranwal/nexus/internal/metrics"
 	"github.com/shreyaabaranwal/nexus/internal/policy"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/exec"
@@ -24,6 +26,7 @@ type JobHandler struct {
 	Policy policy.Policy
 	Hub    *websocket.Hub
 	Store  *JobStore
+	Usage  billing.Store
 }
 
 type createJobRequest struct {
@@ -73,7 +76,7 @@ func (h *JobHandler) CreateJob(w http.ResponseWriter, r *http.Request) {
 	jobID := generateJobID()
 	h.Store.Create(jobID)
 
-	go h.runJob(jobID, req.Command)
+	go h.runJob(jobID, workspaceID, key.TenantID, req.Command)
 
 	writeJSON(w, http.StatusAccepted, createJobResponse{
 		JobID:    jobID,
@@ -82,7 +85,7 @@ func (h *JobHandler) CreateJob(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *JobHandler) runJob(jobID string, command []string) {
+func (h *JobHandler) runJob(jobID, workspaceID, tenantID string, command []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(h.Policy.MaxExecTimeS)*time.Second)
 	defer cancel()
 
@@ -108,6 +111,18 @@ func (h *JobHandler) runJob(jobID string, command []string) {
 	h.Store.Complete(jobID, result)
 	metrics.JobExecutions.WithLabelValues("success").Inc()
 	metrics.JobDuration.Observe(float64(result.DurationMS) / 1000.0)
+
+	if err := h.Usage.Record(context.Background(), billing.UsageRecord{
+		ID:          generateJobID(),
+		TenantID:    tenantID,
+		WorkspaceID: workspaceID,
+		JobID:       jobID,
+		DurationMS:  result.DurationMS,
+		ExitCode:    result.ExitCode,
+		RecordedAt:  time.Now(),
+	}); err != nil {
+		log.Printf("failed to record usage for job %s: %v", jobID, err)
+	}
 }
 
 func (h *JobHandler) GetJob(w http.ResponseWriter, r *http.Request) {
