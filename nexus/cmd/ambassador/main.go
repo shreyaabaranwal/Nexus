@@ -14,9 +14,10 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/runtime/isolation"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/pool"
 	"github.com/shreyaabaranwal/nexus/internal/storage/postgres"
-	"github.com/shreyaabaranwal/nexus/internal/websocket"
+	"github.com/shreyaabaranwal/nexus/internal/tracing"
+	"github.com/shreyaabaranwal/nexus/internal/websocket"	
 )
-
+ 
 func main() {
 	ctx := context.Background()
 
@@ -24,7 +25,11 @@ func main() {
 	if dsn == "" {
 		dsn = "postgres://nexus:nexus@localhost:5432/nexus"
 	}
-
+    shutdown, err := tracing.Init(ctx, "nexus-ambassador", "localhost:4318")
+	if err != nil {
+		log.Fatalf("failed to init tracing: %v", err)
+	}
+	defer shutdown(ctx)
 	db, err := postgres.Connect(ctx, dsn)
 	if err != nil {
 		log.Fatalf("failed to connect to postgres: %v", err)

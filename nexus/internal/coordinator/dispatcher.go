@@ -9,6 +9,7 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/policy"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/exec"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/pool"
+	"github.com/shreyaabaranwal/nexus/internal/tracing"
 )
 
 // Dispatcher is a single worker's consume loop: pop a task, validate it
@@ -54,6 +55,9 @@ func (d *Dispatcher) Run(ctx context.Context) {
 // Phase 3: a task the policy rejects should never cost a container
 // acquisition, whether it arrived via HTTP or via the coordinator.
 func (d *Dispatcher) process(ctx context.Context, task QueuedTask) {
+	ctx, span := tracing.Tracer("nexus-coordinator").Start(ctx, "process_task")
+	defer span.End()
+
 	if err := policy.ValidateCommand(d.Policy, task.Command); err != nil {
 		log.Printf("dispatcher: task %s rejected by policy: %v", task.TaskID, err)
 		metrics.PolicyDenials.Inc()

@@ -35,6 +35,7 @@ func NewRouter(
 	}
 
 	r.Use(middleware.RequestID)
+	r.Use(middleware.Tracing("nexus-ambassador"))
 
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

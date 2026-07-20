@@ -6,7 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-
+    "github.com/shreyaabaranwal/nexus/internal/tracing"
 	"github.com/shreyaabaranwal/nexus/internal/coordinator"
 	"github.com/shreyaabaranwal/nexus/internal/policy"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/docker"
@@ -24,7 +24,11 @@ func main() {
 	if redisAddr == "" {
 		redisAddr = "localhost:6379"
 	}
-
+    shutdown, err := tracing.Init(ctx, "nexus-coordinator", "localhost:4318")
+	if err != nil {
+		log.Fatalf("failed to init tracing: %v", err)
+	}
+	defer shutdown(ctx)
 	rdb, err := nexusredis.Connect(ctx, redisAddr)
 	if err != nil {
 		log.Fatalf("failed to connect to redis: %v", err)
