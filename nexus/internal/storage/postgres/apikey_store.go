@@ -66,3 +66,13 @@ func (s *APIKeyStore) TouchLastUsed(ctx context.Context, id string, t time.Time)
 	}
 	return nil
 }
+
+func (s *APIKeyStore) RevokeAPIKey(ctx context.Context, id string) error {
+	_, err := s.db.Pool.Exec(ctx, `
+		UPDATE api_keys SET revoked = true WHERE id = $1
+	`, id)
+	if err != nil {
+		return fmt.Errorf("failed to revoke api key: %w", err)
+	}
+	return nil
+}

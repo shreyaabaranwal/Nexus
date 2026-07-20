@@ -30,6 +30,7 @@ type Store interface {
 	GetAPIKeyByHash(ctx context.Context, hash string) (APIKey, error)
 	CreateAPIKey(ctx context.Context, key APIKey) error
 	TouchLastUsed(ctx context.Context, id string, t time.Time) error
+	RevokeAPIKey(ctx context.Context, id string) error
 }
 
 var ErrInvalidKey = errors.New("invalid or revoked api key")
