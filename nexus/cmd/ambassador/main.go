@@ -38,6 +38,7 @@ func main() {
 
 	store := postgres.NewAPIKeyStore(db)
 	wsStore := postgres.NewSessionStore(db)
+	orgStore := postgres.NewOrganizationStore(db)
 	limiter := middleware.NewRateLimiter(5, 10)
 
 	// --- Runtime wiring: this is what makes /jobs actually execute code ---
@@ -75,7 +76,7 @@ func main() {
 	hub := websocket.NewHub()
 	// --- end runtime wiring ---
 
-	router := api.NewRouter(store, wsStore, limiter, containerPool, jobRunner, defaultPolicy, hub)
+	router := api.NewRouter(store, wsStore, orgStore, limiter, containerPool, jobRunner, defaultPolicy, hub)
 
 	addr := ":8080"
 	log.Printf("ambassador listening on %s", addr)

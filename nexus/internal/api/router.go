@@ -8,6 +8,7 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/api/handlers"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
 	"github.com/shreyaabaranwal/nexus/internal/auth"
+	"github.com/shreyaabaranwal/nexus/internal/organization"
 	"github.com/shreyaabaranwal/nexus/internal/policy"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/exec"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/pool"
@@ -18,6 +19,7 @@ import (
 func NewRouter(
 	store auth.Store,
 	wsStore workspace.Store,
+	orgStore organization.Store,
 	limiter *middleware.RateLimiter,
 	containerPool *pool.Manager,
 	jobRunner *exec.JobRunner,
@@ -26,6 +28,7 @@ func NewRouter(
 ) http.Handler {
 	r := chi.NewRouter()
 	wsHandler := &handlers.WorkspaceHandler{Store: wsStore}
+	orgHandler := &handlers.OrganizationHandler{Store: orgStore}
 	jobHandler := &handlers.JobHandler{
 		Pool:   containerPool,
 		Runner: jobRunner,
@@ -47,6 +50,11 @@ func NewRouter(
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.Auth(store))
 		r.Use(limiter.RateLimit)
+
+		r.Route("/v1/organizations", func(r chi.Router) {
+			r.Post("/", orgHandler.CreateOrganization)
+			r.Get("/{orgID}", orgHandler.GetOrganization)
+		})
 
 		r.Route("/v1/workspaces", func(r chi.Router) {
 			r.Post("/", wsHandler.CreateWorkspace)
