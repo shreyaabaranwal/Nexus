@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/shreyaabaranwal/nexus/internal/api/handlers"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
 	"github.com/shreyaabaranwal/nexus/internal/auth"
@@ -26,12 +27,12 @@ func NewRouter(
 	r := chi.NewRouter()
 	wsHandler := &handlers.WorkspaceHandler{Store: wsStore}
 	jobHandler := &handlers.JobHandler{
-	Pool:   containerPool,
-	Runner: jobRunner,
-	Policy: defaultPolicy,
-	Hub:    hub,
-	Store:  handlers.NewJobStore(),
-}
+		Pool:   containerPool,
+		Runner: jobRunner,
+		Policy: defaultPolicy,
+		Hub:    hub,
+		Store:  handlers.NewJobStore(),
+	}
 
 	r.Use(middleware.RequestID)
 
@@ -39,6 +40,8 @@ func NewRouter(
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(`{"status":"ok"}`))
 	})
+
+	r.Handle("/metrics", promhttp.Handler())
 
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.Auth(store))
@@ -61,12 +64,6 @@ func NewRouter(
 		})
 	})
 
-	// WebSocket route sits OUTSIDE the authenticated group deliberately —
-	// browsers can't set custom Authorization headers on a WebSocket
-	// handshake. Auth for this route happens via a token query param
-	// instead (see terminal.go note below). This is a known simplification;
-	// production would want a short-lived signed token here, not the raw
-	// API key.
 	r.Get("/ws/jobs/{jobID}/terminal", func(w http.ResponseWriter, r *http.Request) {
 		jobID := chi.URLParam(r, "jobID")
 		websocketpkg.TerminalHandler(hub, jobID)(w, r)

@@ -5,6 +5,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/shreyaabaranwal/nexus/internal/metrics"
 	"github.com/shreyaabaranwal/nexus/internal/policy"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/exec"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/pool"
@@ -55,6 +56,8 @@ func (d *Dispatcher) Run(ctx context.Context) {
 func (d *Dispatcher) process(ctx context.Context, task QueuedTask) {
 	if err := policy.ValidateCommand(d.Policy, task.Command); err != nil {
 		log.Printf("dispatcher: task %s rejected by policy: %v", task.TaskID, err)
+		metrics.PolicyDenials.Inc()
+		metrics.JobExecutions.WithLabelValues("policy_denied").Inc()
 		// A policy rejection isn't a transient failure worth retrying —
 		// the command will never become allowed on its own. Straight to
 		// dead-letter via HandleFailure hitting the attempt ceiling
@@ -70,6 +73,7 @@ func (d *Dispatcher) process(ctx context.Context, task QueuedTask) {
 	container, err := d.Pool.Acquire(execCtx)
 	if err != nil {
 		log.Printf("dispatcher: failed to acquire container for task %s: %v", task.TaskID, err)
+		metrics.JobExecutions.WithLabelValues("failed").Inc()
 		if retryErr := d.Retry.HandleFailure(ctx, task, err); retryErr != nil {
 			log.Printf("dispatcher: retry handling failed: %v", retryErr)
 		}
@@ -84,12 +88,15 @@ func (d *Dispatcher) process(ctx context.Context, task QueuedTask) {
 	})
 	if err != nil {
 		log.Printf("dispatcher: task %s execution failed: %v", task.TaskID, err)
+		metrics.JobExecutions.WithLabelValues("failed").Inc()
 		if retryErr := d.Retry.HandleFailure(ctx, task, err); retryErr != nil {
 			log.Printf("dispatcher: retry handling failed: %v", retryErr)
 		}
 		return
 	}
 
-log.Printf("dispatcher: task %s completed — exit_code=%d duration_ms=%d", task.TaskID, result.ExitCode, result.DurationMS)
+	log.Printf("dispatcher: task %s completed — exit_code=%d duration_ms=%d", task.TaskID, result.ExitCode, result.DurationMS)
+	metrics.JobExecutions.WithLabelValues("success").Inc()
+	metrics.JobDuration.Observe(float64(result.DurationMS) / 1000.0)
 	_ = d.Queue.Ack(ctx, task)
 }

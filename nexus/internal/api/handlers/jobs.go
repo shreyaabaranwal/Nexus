@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
 	"github.com/shreyaabaranwal/nexus/internal/auth"
+	"github.com/shreyaabaranwal/nexus/internal/metrics"
 	"github.com/shreyaabaranwal/nexus/internal/policy"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/exec"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/pool"
@@ -35,18 +36,6 @@ type createJobResponse struct {
 	WatchURL string `json:"watch_url"`
 }
 
-// CreateJob handles POST /v1/workspaces/{workspaceID}/jobs. It returns
-// immediately with a job ID (async), instead of blocking until the job
-// finishes. This is what makes live streaming actually usable: the
-// client gets an ID it can connect a WebSocket to WHILE the job is
-// still running, rather than only being able to watch a job it somehow
-// already knew the ID of before creating it.
-//
-// Trade-off worth knowing: if the client connects to the WebSocket
-// even a little late, whatever output was already produced before it
-// connected is lost — Hub.Send only reaches an already-registered
-// connection. The final result is still recoverable via GetJob either
-// way, since JobStore captures it regardless of who was watching.
 func (h *JobHandler) CreateJob(w http.ResponseWriter, r *http.Request) {
 	key, ok := middleware.APIKeyFromContext(r.Context())
 	if !ok {
@@ -76,6 +65,7 @@ func (h *JobHandler) CreateJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := policy.ValidateCommand(h.Policy, req.Command); err != nil {
+		metrics.PolicyDenials.Inc()
 		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
@@ -83,10 +73,6 @@ func (h *JobHandler) CreateJob(w http.ResponseWriter, r *http.Request) {
 	jobID := generateJobID()
 	h.Store.Create(jobID)
 
-	// Run in the background using a fresh context (not r.Context()) —
-	// the HTTP request is about to return, so its context would be
-	// cancelled immediately after this handler exits, killing the job
-	// before it even starts.
 	go h.runJob(jobID, req.Command)
 
 	writeJSON(w, http.StatusAccepted, createJobResponse{
@@ -103,6 +89,7 @@ func (h *JobHandler) runJob(jobID string, command []string) {
 	container, err := h.Pool.Acquire(ctx)
 	if err != nil {
 		h.Store.Fail(jobID, "failed to acquire sandbox container: "+err.Error())
+		metrics.JobExecutions.WithLabelValues("failed").Inc()
 		return
 	}
 	defer h.Pool.Release(context.Background(), container)
@@ -114,16 +101,15 @@ func (h *JobHandler) runJob(jobID string, command []string) {
 	}, h.Hub)
 	if err != nil {
 		h.Store.Fail(jobID, err.Error())
+		metrics.JobExecutions.WithLabelValues("failed").Inc()
 		return
 	}
 
 	h.Store.Complete(jobID, result)
+	metrics.JobExecutions.WithLabelValues("success").Inc()
+	metrics.JobDuration.Observe(float64(result.DurationMS) / 1000.0)
 }
 
-// GetJob handles GET /v1/workspaces/{workspaceID}/jobs/{jobID}. Now
-// genuinely implemented — it reads from JobStore instead of always
-// returning 501, so a client that missed the live stream (or wants to
-// poll instead of using WebSocket at all) can still get the result.
 func (h *JobHandler) GetJob(w http.ResponseWriter, r *http.Request) {
 	jobID := chi.URLParam(r, "jobID")
 	if jobID == "" {
