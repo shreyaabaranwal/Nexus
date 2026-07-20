@@ -10,7 +10,7 @@ import (
 )
 
 func main() {
-	provider := planner.NewOllamaProvider("http://localhost:11434", "llama3.2:latest")
+	provider := planner.NewOllamaProvider("http://localhost:11434", "deepseek-coder:6.7b")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
