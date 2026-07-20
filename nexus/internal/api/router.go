@@ -32,6 +32,7 @@ func NewRouter(
 	wsHandler := &handlers.WorkspaceHandler{Store: wsStore}
 	orgHandler := &handlers.OrganizationHandler{Store: orgStore}
 	keyHandler := &handlers.APIKeyHandler{Store: store}
+	billingHandler := &handlers.BillingHandler{Usage: usageStore, Orgs: orgStore}
 	jobHandler := &handlers.JobHandler{
 		Pool:   containerPool,
 		Runner: jobRunner,
@@ -58,6 +59,7 @@ func NewRouter(
 		r.Route("/v1/organizations", func(r chi.Router) {
 			r.Post("/", orgHandler.CreateOrganization)
 			r.Get("/{orgID}", orgHandler.GetOrganization)
+			r.Get("/{orgID}/invoice", billingHandler.GetInvoice)
 		})
 
 		r.Route("/v1/api-keys", func(r chi.Router) {
