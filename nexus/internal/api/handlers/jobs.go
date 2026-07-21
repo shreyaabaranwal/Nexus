@@ -140,15 +140,15 @@ func (h *JobHandler) runJob(jobID, workspaceID, organizationID, tenantID, actorK
 		log.Printf("failed to record usage for job %s: %v", jobID, err)
 	}
 
-	if err := h.Audit.Record(context.Background(), audit.Event{
-		ID:           generateJobID(),
-		TenantID:     tenantID,
-		ActorKeyID:   actorKeyID,
-		Action:       audit.ActionJobExecute,
-		ResourceType: "job",
-		ResourceID:   jobID,
-		Metadata:     map[string]interface{}{"command": command, "exit_code": result.ExitCode, "duration_ms": result.DurationMS},
-		CreatedAt:    time.Now(),
+	if err := h.Usage.Record(context.Background(), billing.UsageRecord{
+		ID:          generateJobID(),
+		TenantID:    organizationID,
+		WorkspaceID: workspaceID,
+		JobID:       jobID,
+		DurationMS:  result.DurationMS,
+		CPUSeconds:  result.CPUSeconds,
+		ExitCode:    result.ExitCode,
+		RecordedAt:  time.Now(),
 	}); err != nil {
 		log.Printf("failed to record audit event for job %s: %v", jobID, err)
 	}

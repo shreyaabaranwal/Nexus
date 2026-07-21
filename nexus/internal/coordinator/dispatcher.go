@@ -94,6 +94,7 @@ func (d *Dispatcher) process(ctx context.Context, task QueuedTask) {
 		WorkspaceID: task.WorkspaceID,
 		JobID:       task.TaskID,
 		DurationMS:  result.DurationMS,
+		CPUSeconds:  result.CPUSeconds,
 		ExitCode:    result.ExitCode,
 		RecordedAt:  time.Now(),
 	}); err != nil {

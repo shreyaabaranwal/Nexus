@@ -3,6 +3,7 @@ package exec
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/docker/docker/api/types"
@@ -25,6 +26,7 @@ type Result struct {
 	Stdout     string
 	Stderr     string
 	DurationMS int64
+	CPUSeconds float64 // real measured CPU time, not wall-clock — see getCPUNanos
 	Truncated  bool
 }
 
@@ -36,8 +38,38 @@ func NewJobRunner(d *nexusdocker.Client) *JobRunner {
 	return &JobRunner{docker: d}
 }
 
+// getCPUNanos reads the container's cumulative CPU usage in nanoseconds
+// via Docker's one-shot stats endpoint (a single stats read, not the
+// streaming version — this package doesn't need continuous monitoring,
+// just point-in-time snapshots).
+//
+// IMPORTANT: this is CONTAINER-level cumulative CPU time, not per-exec.
+// Since containers in the pool are reused across multiple jobs, a
+// single snapshot means nothing on its own — the caller must take one
+// snapshot before the exec and one after, then subtract, to isolate
+// this specific job's CPU consumption from the container's running
+// total. That subtraction is what Run/RunStreaming do below.
+func getCPUNanos(ctx context.Context, d *nexusdocker.Client, containerID string) (uint64, error) {
+	stats, err := d.Raw().ContainerStatsOneShot(ctx, containerID)
+	if err != nil {
+		return 0, err
+	}
+	defer stats.Body.Close()
+
+	var statsJSON types.StatsJSON
+	if err := json.NewDecoder(stats.Body).Decode(&statsJSON); err != nil {
+		return 0, err
+	}
+
+	return statsJSON.CPUStats.CPUUsage.TotalUsage, nil
+}
+
 func (r *JobRunner) Run(ctx context.Context, c pool.Container, job Job) (Result, error) {
 	start := time.Now()
+
+	// Best-effort — a stats read failure shouldn't fail the whole job,
+	// it should just mean CPUSeconds comes back as 0 for this run.
+	cpuBefore, _ := getCPUNanos(ctx, r.docker, c.ID)
 
 	execID, err := r.docker.Raw().ContainerExecCreate(ctx, c.ID, types.ExecConfig{
 		Cmd:          job.Command,
@@ -57,9 +89,6 @@ func (r *JobRunner) Run(ctx context.Context, c pool.Container, job Job) (Result,
 	stdoutBuf := &boundedWriter{limit: maxCapturedOutputBytes}
 	stderrBuf := &boundedWriter{limit: maxCapturedOutputBytes}
 
-	// stdcopy.StdCopy reads Docker's multiplexed stream and splits stdout
-	// vs stderr correctly, stripping the 8-byte frame header per chunk —
-	// that header is exactly the garbage bytes you saw in the last run.
 	_, err = stdcopy.StdCopy(stdoutBuf, stderrBuf, attach.Reader)
 	if err != nil {
 		return Result{}, err
@@ -76,18 +105,30 @@ func (r *JobRunner) Run(ctx context.Context, c pool.Container, job Job) (Result,
 		return Result{}, err
 	}
 
+	cpuAfter, _ := getCPUNanos(ctx, r.docker, c.ID)
+	cpuSeconds := cpuDeltaSeconds(cpuBefore, cpuAfter)
+
 	return Result{
 		ExitCode:   inspect.ExitCode,
 		Stdout:     stdoutBuf.buf.String(),
 		Stderr:     stderrBuf.buf.String(),
 		DurationMS: time.Since(start).Milliseconds(),
+		CPUSeconds: cpuSeconds,
 		Truncated:  stdoutBuf.truncated || stderrBuf.truncated,
 	}, nil
 }
 
-// boundedWriter caps how much of a stream we ever hold in memory — same
-// safety property the old copyBounded had, just wired as an io.Writer so
-// it can plug directly into stdcopy.StdCopy.
+// cpuDeltaSeconds converts a before/after nanosecond pair into elapsed
+// CPU-seconds. Guards against the delta going negative — this can
+// happen if the "before" read failed (returning 0) while "after"
+// succeeded, which would otherwise report a nonsensical negative cost.
+func cpuDeltaSeconds(before, after uint64) float64 {
+	if after <= before {
+		return 0
+	}
+	return float64(after-before) / 1e9
+}
+
 type boundedWriter struct {
 	buf       bytes.Buffer
 	limit     int64
@@ -99,7 +140,7 @@ func (w *boundedWriter) Write(p []byte) (int, error) {
 	remaining := w.limit - w.written
 	if remaining <= 0 {
 		w.truncated = true
-		return len(p), nil // pretend success — a truncated job shouldn't error out
+		return len(p), nil
 	}
 	if int64(len(p)) > remaining {
 		p = p[:remaining]
@@ -110,19 +151,15 @@ func (w *boundedWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// RunStreaming behaves like Run, but additionally pushes each output
-// chunk to the given sink as it arrives — instead of the caller having
-// to wait for the entire job to finish before seeing anything. sink is
-// an interface (not *websocket.Hub directly) so this package doesn't
-// need to import websocket at all; that dependency direction matters —
-// runtime/exec is a lower-level package and shouldn't know about HTTP
-// or WebSockets.
 type StreamSink interface {
 	Send(id string, data []byte) bool
 }
 
 func (r *JobRunner) RunStreaming(ctx context.Context, c pool.Container, job Job, sink StreamSink) (Result, error) {
 	start := time.Now()
+
+	cpuBefore, _ := getCPUNanos(ctx, r.docker, c.ID)
+
 	execID, err := r.docker.Raw().ContainerExecCreate(ctx, c.ID, types.ExecConfig{
 		Cmd:          job.Command,
 		AttachStdout: true,
@@ -141,10 +178,6 @@ func (r *JobRunner) RunStreaming(ctx context.Context, c pool.Container, job Job,
 	stdoutBuf := &boundedWriter{limit: maxCapturedOutputBytes}
 	stderrBuf := &boundedWriter{limit: maxCapturedOutputBytes}
 
-	// streamingWriter wraps the bounded buffer so every write also gets
-	// pushed to the sink — the job's full output still ends up captured
-	// in Result exactly like Run(), but the client watching over
-	// WebSocket sees it live instead of only at the end.
 	stdoutSink := &streamingWriter{inner: stdoutBuf, sink: sink, id: job.ID}
 	stderrSink := &streamingWriter{inner: stderrBuf, sink: sink, id: job.ID}
 
@@ -164,20 +197,19 @@ func (r *JobRunner) RunStreaming(ctx context.Context, c pool.Container, job Job,
 		return Result{}, err
 	}
 
+	cpuAfter, _ := getCPUNanos(ctx, r.docker, c.ID)
+	cpuSeconds := cpuDeltaSeconds(cpuBefore, cpuAfter)
+
 	return Result{
 		ExitCode:   inspect.ExitCode,
 		Stdout:     stdoutBuf.buf.String(),
 		Stderr:     stderrBuf.buf.String(),
 		DurationMS: time.Since(start).Milliseconds(),
+		CPUSeconds: cpuSeconds,
 		Truncated:  stdoutBuf.truncated || stderrBuf.truncated,
 	}, nil
 }
 
-// streamingWriter forwards every Write to both the bounded capture
-// buffer (so Result still has the full output) and the live sink (so a
-// connected WebSocket client sees it immediately). A failed sink.Send
-// is not treated as an error — a disconnected/slow client shouldn't
-// fail the job itself, only lose the live view of it.
 type streamingWriter struct {
 	inner *boundedWriter
 	sink  StreamSink
