@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
+	"github.com/shreyaabaranwal/nexus/internal/audit"
 	"github.com/shreyaabaranwal/nexus/internal/auth"
 	"github.com/shreyaabaranwal/nexus/internal/billing"
 	"github.com/shreyaabaranwal/nexus/internal/metrics"
@@ -27,6 +28,7 @@ type JobHandler struct {
 	Hub    *websocket.Hub
 	Store  *JobStore
 	Usage  billing.Store
+	Audit  audit.Store
 }
 
 type createJobRequest struct {
@@ -69,6 +71,20 @@ func (h *JobHandler) CreateJob(w http.ResponseWriter, r *http.Request) {
 
 	if err := policy.ValidateCommand(h.Policy, req.Command); err != nil {
 		metrics.PolicyDenials.Inc()
+
+		if auditErr := h.Audit.Record(r.Context(), audit.Event{
+			ID:           generateJobID(),
+			TenantID:     key.TenantID,
+			ActorKeyID:   key.ID,
+			Action:       audit.ActionPolicyDeny,
+			ResourceType: "workspace",
+			ResourceID:   workspaceID,
+			Metadata:     map[string]interface{}{"command": req.Command, "reason": err.Error()},
+			CreatedAt:    time.Now(),
+		}); auditErr != nil {
+			log.Printf("failed to record audit event for policy deny: %v", auditErr)
+		}
+
 		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
@@ -76,7 +92,7 @@ func (h *JobHandler) CreateJob(w http.ResponseWriter, r *http.Request) {
 	jobID := generateJobID()
 	h.Store.Create(jobID)
 
-	go h.runJob(jobID, workspaceID, key.OrganizationID, req.Command)
+	go h.runJob(jobID, workspaceID, key.OrganizationID, key.TenantID, key.ID, req.Command)
 
 	writeJSON(w, http.StatusAccepted, createJobResponse{
 		JobID:    jobID,
@@ -85,7 +101,7 @@ func (h *JobHandler) CreateJob(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *JobHandler) runJob(jobID, workspaceID, tenantID string, command []string) {
+func (h *JobHandler) runJob(jobID, workspaceID, organizationID, tenantID, actorKeyID string, command []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(h.Policy.MaxExecTimeS)*time.Second)
 	defer cancel()
 
@@ -114,7 +130,7 @@ func (h *JobHandler) runJob(jobID, workspaceID, tenantID string, command []strin
 
 	if err := h.Usage.Record(context.Background(), billing.UsageRecord{
 		ID:          generateJobID(),
-		TenantID:    tenantID,
+		TenantID:    organizationID,
 		WorkspaceID: workspaceID,
 		JobID:       jobID,
 		DurationMS:  result.DurationMS,
@@ -122,6 +138,19 @@ func (h *JobHandler) runJob(jobID, workspaceID, tenantID string, command []strin
 		RecordedAt:  time.Now(),
 	}); err != nil {
 		log.Printf("failed to record usage for job %s: %v", jobID, err)
+	}
+
+	if err := h.Audit.Record(context.Background(), audit.Event{
+		ID:           generateJobID(),
+		TenantID:     tenantID,
+		ActorKeyID:   actorKeyID,
+		Action:       audit.ActionJobExecute,
+		ResourceType: "job",
+		ResourceID:   jobID,
+		Metadata:     map[string]interface{}{"command": command, "exit_code": result.ExitCode, "duration_ms": result.DurationMS},
+		CreatedAt:    time.Now(),
+	}); err != nil {
+		log.Printf("failed to record audit event for job %s: %v", jobID, err)
 	}
 }
 
