@@ -2,9 +2,12 @@ package coordinator
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"log"
 	"time"
 
+	"github.com/shreyaabaranwal/nexus/internal/agent"
 	"github.com/shreyaabaranwal/nexus/internal/billing"
 	"github.com/shreyaabaranwal/nexus/internal/metrics"
 	"github.com/shreyaabaranwal/nexus/internal/policy"
@@ -13,23 +16,16 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/tracing"
 )
 
-// Dispatcher is a single worker's consume loop: pop a task, validate it
-// against policy, run it in a sandboxed container, then ack or retry
-// based on the outcome. Multiple Dispatchers can run concurrently
-// against the same Queue — Redis's BRPOPLPUSH makes that safe, since
-// each task is only ever delivered to one popper.
 type Dispatcher struct {
 	Queue  *Queue
 	Retry  *RetryPolicy
 	Pool   *pool.Manager
 	Runner *exec.JobRunner
-	Policy policy.Policy
+	Policy policy.Policy // fallback policy, used when a task's AgentType is unrecognized
 	Usage  billing.Store
+	Agents *agent.Registry
 }
 
-// Run blocks forever, consuming tasks until ctx is cancelled. Intended
-// to be launched with `go dispatcher.Run(ctx)` — one goroutine per
-// worker, same shape as any long-running consumer loop.
 func (d *Dispatcher) Run(ctx context.Context) {
 	for {
 		select {
@@ -45,22 +41,13 @@ func (d *Dispatcher) Run(ctx context.Context) {
 			continue
 		}
 		if task == nil {
-			continue // timeout, no task waiting — loop back and poll again
+			continue
 		}
 
 		d.process(ctx, *task)
 	}
 }
 
-// RunPromoter periodically checks the delayed set for due retries and
-// moves them into the pending list. Runs as a separate goroutine
-// alongside Run — intended to be launched with
-// `go dispatcher.RunPromoter(ctx)` once per coordinator process, not
-// once per worker (unlike Run, which can have multiple concurrent
-// instances). This is what replaces the old blocking time.Sleep retry
-// approach: a retry's backoff is just sitting in Redis's delayed set
-// until this loop's next tick picks it up, so no worker goroutine is
-// ever occupied just waiting out a backoff period.
 func (d *Dispatcher) RunPromoter(ctx context.Context) {
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
@@ -83,23 +70,30 @@ func (d *Dispatcher) RunPromoter(ctx context.Context) {
 	}
 }
 
-// process runs exactly one task end-to-end. Policy is checked BEFORE
-// touching the runtime — same principle as the /jobs HTTP handler in
-// Phase 3: a task the policy rejects should never cost a container
-// acquisition, whether it arrived via HTTP or via the coordinator.
+// process runs exactly one task end-to-end. The policy used to
+// validate/constrain this task comes from the agent registry, keyed by
+// the task's AgentType — a data-agent task and a code-agent task are
+// no longer validated against the same policy just because they came
+// from the same DAG. Falls back to d.Policy for unrecognized agent
+// types (see agent.Registry.Resolve's reasoning).
 func (d *Dispatcher) process(ctx context.Context, task QueuedTask) {
 	ctx, span := tracing.Tracer("nexus-coordinator").Start(ctx, "process_task")
 	defer span.End()
 
-	if err := policy.ValidateCommand(d.Policy, task.Command); err != nil {
-		log.Printf("dispatcher: task %s rejected by policy: %v", task.TaskID, err)
+	taskPolicy := d.Policy
+	if d.Agents != nil {
+		taskPolicy = d.Agents.Resolve(agent.Type(task.AgentType), d.Policy)
+	}
+
+	if err := policy.ValidateCommand(taskPolicy, task.Command); err != nil {
+		log.Printf("dispatcher: task %s (agent=%s) rejected by policy: %v", task.TaskID, task.AgentType, err)
 		metrics.PolicyDenials.Inc()
 		metrics.JobExecutions.WithLabelValues("policy_denied").Inc()
 		_ = d.Queue.Ack(ctx, task)
 		return
 	}
 
-	execCtx, cancel := context.WithTimeout(ctx, time.Duration(d.Policy.MaxExecTimeS)*time.Second)
+	execCtx, cancel := context.WithTimeout(ctx, time.Duration(taskPolicy.MaxExecTimeS)*time.Second)
 	defer cancel()
 
 	container, err := d.Pool.Acquire(execCtx)
@@ -116,7 +110,7 @@ func (d *Dispatcher) process(ctx context.Context, task QueuedTask) {
 	result, err := d.Runner.Run(execCtx, container, exec.Job{
 		ID:          task.TaskID,
 		Command:     task.Command,
-		TimeoutSecs: d.Policy.MaxExecTimeS,
+		TimeoutSecs: taskPolicy.MaxExecTimeS,
 	})
 	if err != nil {
 		log.Printf("dispatcher: task %s execution failed: %v", task.TaskID, err)
@@ -127,12 +121,18 @@ func (d *Dispatcher) process(ctx context.Context, task QueuedTask) {
 		return
 	}
 
-	log.Printf("dispatcher: task %s completed — exit_code=%d duration_ms=%d", task.TaskID, result.ExitCode, result.DurationMS)
+	log.Printf("dispatcher: task %s (agent=%s) completed — exit_code=%d duration_ms=%d", task.TaskID, task.AgentType, result.ExitCode, result.DurationMS)
 	metrics.JobExecutions.WithLabelValues("success").Inc()
 	metrics.JobDuration.Observe(float64(result.DurationMS) / 1000.0)
 
+	// NOTE: uses a freshly generated ID here, not task.TaskID — usage_records.id
+	// is a primary key, and task.TaskID is caller-supplied (from whoever
+	// pushed the task onto the queue). Reusing it directly caused a real
+	// duplicate-key failure during testing when a task ID was reused
+	// across two pushes. generateUsageID() guarantees a unique row every
+	// time regardless of what the caller chose for TaskID.
 	if err := d.Usage.Record(ctx, billing.UsageRecord{
-		ID:          task.TaskID,
+		ID:          generateUsageID(),
 		TenantID:    task.TenantID,
 		WorkspaceID: task.WorkspaceID,
 		JobID:       task.TaskID,
@@ -145,4 +145,12 @@ func (d *Dispatcher) process(ctx context.Context, task QueuedTask) {
 	}
 
 	_ = d.Queue.Ack(ctx, task)
+}
+
+func generateUsageID() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "usage_unknown"
+	}
+	return "usage_" + hex.EncodeToString(b)
 }

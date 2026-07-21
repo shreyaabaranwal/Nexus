@@ -6,7 +6,8 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-
+     
+	"github.com/shreyaabaranwal/nexus/internal/agent"
 	"github.com/shreyaabaranwal/nexus/internal/coordinator"
 	"github.com/shreyaabaranwal/nexus/internal/policy"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/docker"
@@ -82,14 +83,14 @@ func main() {
 
 	queue := coordinator.NewQueue(rdb.Raw())
 	retry := coordinator.NewRetryPolicy(queue, rdb.Raw())
-
-	dispatcher := &coordinator.Dispatcher{
+dispatcher := &coordinator.Dispatcher{
 		Queue:  queue,
 		Retry:  retry,
 		Pool:   containerPool,
 		Runner: jobRunner,
 		Policy: defaultPolicy,
 		Usage:  usageStore,
+		Agents: agent.DefaultRegistry(),
 	}
     go dispatcher.RunPromoter(ctx)
 	log.Println("coordinator started — waiting for tasks")
