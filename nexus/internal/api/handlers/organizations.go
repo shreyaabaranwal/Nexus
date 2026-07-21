@@ -12,21 +12,21 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
 	"github.com/shreyaabaranwal/nexus/internal/audit"
 	"github.com/shreyaabaranwal/nexus/internal/auth"
+	"github.com/shreyaabaranwal/nexus/internal/billing"
 	"github.com/shreyaabaranwal/nexus/internal/organization"
 )
 
 type OrganizationHandler struct {
-	Store organization.Store
-	Audit audit.Store
+	Store  organization.Store
+	Audit  audit.Store
+	Stripe *billing.StripeClient // nil-safe: if nil, Stripe integration is skipped entirely
 }
 
 type createOrganizationRequest struct {
-	Name string `json:"name"`
+	Name  string `json:"name"`
+	Email string `json:"email"` // used for the Stripe customer record; not otherwise stored on Organization yet
 }
 
-// CreateOrganization handles POST /v1/organizations. Restricted to
-// admin role — creating an organization is an account-level operation,
-// not something a regular agent-scoped key should be able to do.
 func (h *OrganizationHandler) CreateOrganization(w http.ResponseWriter, r *http.Request) {
 	key, ok := middleware.APIKeyFromContext(r.Context())
 	if !ok {
@@ -61,6 +61,23 @@ func (h *OrganizationHandler) CreateOrganization(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// Stripe customer creation is best-effort and non-blocking for org
+	// creation itself — a Stripe outage or missing API key (h.Stripe ==
+	// nil, e.g. in dev/test environments without STRIPE_SECRET_KEY set)
+	// should not prevent creating an organization. Billing/invoicing
+	// for this org simply won't work until a customer ID is linked,
+	// which is a degraded-but-safe failure mode.
+	if req.Email != "" && h.Stripe != nil {
+		customerID, err := h.Stripe.CreateCustomer(req.Name, req.Email)
+		if err != nil {
+			log.Printf("failed to create stripe customer for org %s: %v", org.ID, err)
+		} else if err := h.Store.SetStripeCustomerID(r.Context(), org.ID, customerID); err != nil {
+			log.Printf("failed to save stripe customer id for org %s: %v", org.ID, err)
+		} else {
+			org.StripeCustomerID = customerID
+		}
+	}
+
 	if err := h.Audit.Record(r.Context(), audit.Event{
 		ID:           generateJobID(),
 		TenantID:     key.TenantID,
@@ -77,7 +94,6 @@ func (h *OrganizationHandler) CreateOrganization(w http.ResponseWriter, r *http.
 	writeJSON(w, http.StatusCreated, org)
 }
 
-// GetOrganization handles GET /v1/organizations/{orgID}.
 func (h *OrganizationHandler) GetOrganization(w http.ResponseWriter, r *http.Request) {
 	orgID := chi.URLParam(r, "orgID")
 	if orgID == "" {

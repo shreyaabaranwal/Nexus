@@ -28,17 +28,31 @@ func (s *OrganizationStore) Create(ctx context.Context, org *organization.Organi
 
 func (s *OrganizationStore) Get(ctx context.Context, id string) (*organization.Organization, error) {
 	row := s.db.Pool.QueryRow(ctx, `
-		SELECT id, name, plan_tier, created_at
+		SELECT id, name, plan_tier, stripe_customer_id, created_at
 		FROM organizations
 		WHERE id = $1
 	`, id)
 
 	var org organization.Organization
 	var tier string
-	if err := row.Scan(&org.ID, &org.Name, &tier, &org.CreatedAt); err != nil {
+	var stripeCustomerID *string
+	if err := row.Scan(&org.ID, &org.Name, &tier, &stripeCustomerID, &org.CreatedAt); err != nil {
 		return nil, fmt.Errorf("organization not found: %w", err)
 	}
 	org.PlanTier = organization.PlanTier(tier)
+	if stripeCustomerID != nil {
+		org.StripeCustomerID = *stripeCustomerID
+	}
 
 	return &org, nil
+}
+
+func (s *OrganizationStore) SetStripeCustomerID(ctx context.Context, orgID, customerID string) error {
+	_, err := s.db.Pool.Exec(ctx, `
+		UPDATE organizations SET stripe_customer_id = $1 WHERE id = $2
+	`, customerID, orgID)
+	if err != nil {
+		return fmt.Errorf("failed to set stripe customer id: %w", err)
+	}
+	return nil
 }

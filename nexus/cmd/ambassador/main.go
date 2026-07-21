@@ -9,6 +9,7 @@ import (
 
 	"github.com/shreyaabaranwal/nexus/internal/api"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
+	"github.com/shreyaabaranwal/nexus/internal/billing"
 	"github.com/shreyaabaranwal/nexus/internal/policy"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/docker"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/exec"
@@ -59,6 +60,14 @@ func main() {
 	auditStore := postgres.NewAuditStore(db)
 	limiter := middleware.NewRateLimiter(rdb.Raw(), 10, time.Minute)
 
+	stripeSecretKey := os.Getenv("STRIPE_SECRET_KEY")
+	var stripeClient *billing.StripeClient
+	if stripeSecretKey != "" {
+		stripeClient = billing.NewStripeClient(stripeSecretKey)
+	} else {
+		log.Println("STRIPE_SECRET_KEY not set — Stripe billing features disabled")
+	}
+
 	dockerClient, err := docker.NewClient()
 	if err != nil {
 		log.Fatalf("failed to create docker client: %v", err)
@@ -89,7 +98,7 @@ func main() {
 
 	hub := websocket.NewHub()
 
-	router := api.NewRouter(store, wsStore, orgStore, userStore, usageStore, auditStore, limiter, containerPool, jobRunner, defaultPolicy, hub)
+	router := api.NewRouter(store, wsStore, orgStore, userStore, usageStore, auditStore, stripeClient, limiter, containerPool, jobRunner, defaultPolicy, hub)
 
 	addr := ":8080"
 	log.Printf("ambassador listening on %s", addr)

@@ -26,6 +26,7 @@ func NewRouter(
 	userStore user.Store,
 	usageStore billing.Store,
 	auditStore audit.Store,
+	stripeClient *billing.StripeClient,
 	limiter *middleware.RateLimiter,
 	containerPool *pool.Manager,
 	jobRunner *exec.JobRunner,
@@ -34,10 +35,10 @@ func NewRouter(
 ) http.Handler {
 	r := chi.NewRouter()
 	wsHandler := &handlers.WorkspaceHandler{Store: wsStore, Audit: auditStore}
-	orgHandler := &handlers.OrganizationHandler{Store: orgStore, Audit: auditStore}
+	orgHandler := &handlers.OrganizationHandler{Store: orgStore, Audit: auditStore, Stripe: stripeClient}
 	userHandler := &handlers.UserHandler{Users: userStore, Orgs: orgStore}
 	keyHandler := &handlers.APIKeyHandler{Store: store, Audit: auditStore}
-	billingHandler := &handlers.BillingHandler{Usage: usageStore, Orgs: orgStore}
+	billingHandler := &handlers.BillingHandler{Usage: usageStore, Orgs: orgStore, Stripe: stripeClient}
 	jobHandler := &handlers.JobHandler{
 		Pool:    containerPool,
 		Runner:  jobRunner,
@@ -59,9 +60,6 @@ func NewRouter(
 
 	r.Handle("/metrics", promhttp.Handler())
 
-	// Auth routes (signup/login) sit outside the authenticated group
-	// deliberately — a caller signing up or logging in doesn't have
-	// credentials yet by definition.
 	r.Route("/v1/auth", func(r chi.Router) {
 		r.Post("/signup", userHandler.Signup)
 		r.Post("/login", userHandler.Login)
@@ -75,6 +73,7 @@ func NewRouter(
 			r.Post("/", orgHandler.CreateOrganization)
 			r.Get("/{orgID}", orgHandler.GetOrganization)
 			r.Get("/{orgID}/invoice", billingHandler.GetInvoice)
+			r.Post("/{orgID}/invoice/charge", billingHandler.ChargeInvoice)
 		})
 
 		r.Route("/v1/api-keys", func(r chi.Router) {

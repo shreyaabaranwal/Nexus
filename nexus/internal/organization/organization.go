@@ -14,16 +14,15 @@ const (
 )
 
 type Organization struct {
-	ID        string
-	Name      string
-	PlanTier  PlanTier
-	CreatedAt time.Time
+	ID               string
+	Name             string
+	PlanTier         PlanTier
+	StripeCustomerID string // empty until CreateOrganization links it to Stripe
+	CreatedAt        time.Time
 }
 
-// Store is the persistence interface — same pattern as auth.Store and
-// workspace.Store: this package doesn't know or care whether Postgres,
-// another DB, or a test double is behind it.
 type Store interface {
 	Create(ctx context.Context, org *Organization) error
 	Get(ctx context.Context, id string) (*Organization, error)
+	SetStripeCustomerID(ctx context.Context, orgID, customerID string) error
 }
