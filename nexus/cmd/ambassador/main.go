@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/shreyaabaranwal/nexus/internal/api"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
@@ -14,6 +15,7 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/runtime/isolation"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/pool"
 	"github.com/shreyaabaranwal/nexus/internal/storage/postgres"
+	nexusredis "github.com/shreyaabaranwal/nexus/internal/storage/redis"
 	"github.com/shreyaabaranwal/nexus/internal/tracing"
 	"github.com/shreyaabaranwal/nexus/internal/websocket"
 )
@@ -24,6 +26,11 @@ func main() {
 	dsn := os.Getenv("NEXUS_DB_DSN")
 	if dsn == "" {
 		dsn = "postgres://nexus:nexus@localhost:5432/nexus"
+	}
+
+	redisAddr := os.Getenv("NEXUS_REDIS_ADDR")
+	if redisAddr == "" {
+		redisAddr = "localhost:6379"
 	}
 
 	shutdown, err := tracing.Init(ctx, "nexus-ambassador", "localhost:4318")
@@ -38,12 +45,19 @@ func main() {
 	}
 	defer db.Close()
 
+	rdb, err := nexusredis.Connect(ctx, redisAddr)
+	if err != nil {
+		log.Fatalf("failed to connect to redis: %v", err)
+	}
+	defer rdb.Close()
+
 	store := postgres.NewAPIKeyStore(db)
 	wsStore := postgres.NewSessionStore(db)
 	orgStore := postgres.NewOrganizationStore(db)
 	usageStore := postgres.NewUsageStore(db)
-	limiter := middleware.NewRateLimiter(5, 10)
-    auditStore := postgres.NewAuditStore(db)
+	auditStore := postgres.NewAuditStore(db)
+	limiter := middleware.NewRateLimiter(rdb.Raw(), 10, time.Minute)
+
 	dockerClient, err := docker.NewClient()
 	if err != nil {
 		log.Fatalf("failed to create docker client: %v", err)
@@ -75,6 +89,7 @@ func main() {
 	hub := websocket.NewHub()
 
 	router := api.NewRouter(store, wsStore, orgStore, usageStore, auditStore, limiter, containerPool, jobRunner, defaultPolicy, hub)
+
 	addr := ":8080"
 	log.Printf("ambassador listening on %s", addr)
 	if err := http.ListenAndServe(addr, router); err != nil {

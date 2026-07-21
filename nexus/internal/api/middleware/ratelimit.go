@@ -1,96 +1,87 @@
 package middleware
 
 import (
+	"context"
+	"fmt"
 	"net/http"
-	"sync"
 	"time"
 
-	"github.com/shreyaabaranwal/nexus/internal/auth"
+	"github.com/redis/go-redis/v9"
 )
 
-// bucket tracks one API key's token count. Tokens refill continuously
-// over time rather than resetting all at once every N seconds — a hard
-// reset lets a client burst its entire quota right at the reset boundary
-// twice in a row; continuous refill smooths that out.
-type bucket struct {
-	tokens     float64
-	lastRefill time.Time
-}
-
-// RateLimiter holds one bucket per API key in memory. This is
-// single-instance only — if NEXUS ever runs multiple API replicas,
-// this needs to move to Redis (INCR + EXPIRE) so limits are shared
-// across instances instead of each replica enforcing its own quota.
+// RateLimiter enforces per-API-key request limits using Redis as the
+// shared counter store. Switched from an in-memory map (previous
+// version) because in-memory state is per-process — with multiple
+// ambassador replicas behind a load balancer, each replica would
+// enforce its own independent quota, letting a client effectively
+// multiply their allowed rate by the number of replicas. Redis gives
+// all replicas one shared view of each key's usage.
 type RateLimiter struct {
-	mu       sync.Mutex
-	buckets  map[string]*bucket
-	rate     float64 // tokens added per second
-	capacity float64 // max tokens a bucket can hold (burst allowance)
+	rdb      *redis.Client
+	rate     int           // max requests allowed per window
+	window   time.Duration // window size
 }
 
-// NewRateLimiter creates a limiter. ratePerSecond is the sustained
-// request rate; burst is how many requests can fire immediately before
-// throttling kicks in (e.g. a client that's been idle for a while).
-func NewRateLimiter(ratePerSecond float64, burst int) *RateLimiter {
-	return &RateLimiter{
-		buckets:  make(map[string]*bucket),
-		rate:     ratePerSecond,
-		capacity: float64(burst),
-	}
+func NewRateLimiter(rdb *redis.Client, ratePerWindow int, window time.Duration) *RateLimiter {
+	return &RateLimiter{rdb: rdb, rate: ratePerWindow, window: window}
 }
 
-// allow checks and consumes one token for the given key. Locking the
-// entire limiter (not per-bucket) is a deliberate simplicity trade-off —
-// at NEXUS's current scale this map access is microseconds, not a
-// bottleneck worth the complexity of per-key locks yet.
-func (rl *RateLimiter) allow(key string) bool {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
+// allow implements a fixed-window counter via Redis INCR + EXPIRE.
+// This trades away the smoothness of the old in-memory token bucket
+// (which refilled continuously) for something that's actually safe to
+// share across processes: INCR is atomic in Redis, so concurrent
+// requests from different ambassador replicas can't race past each
+// other the way two separate in-memory counters could.
+//
+// Fixed-window has a known edge case (a client can burst up to 2x rate
+// right at a window boundary) — acceptable here since the previous
+// implementation's per-process isolation was a strictly worse problem
+// (unbounded multiplication by replica count, not just a 2x boundary
+// burst).
+func (rl *RateLimiter) allow(ctx context.Context, key string) (bool, error) {
+	redisKey := fmt.Sprintf("nexus:ratelimit:%s", key)
 
-	b, ok := rl.buckets[key]
-	if !ok {
-		b = &bucket{tokens: rl.capacity, lastRefill: time.Now()}
-		rl.buckets[key] = b
+	count, err := rl.rdb.Incr(ctx, redisKey).Result()
+	if err != nil {
+		return false, fmt.Errorf("rate limiter redis error: %w", err)
 	}
 
-	now := time.Now()
-	elapsed := now.Sub(b.lastRefill).Seconds()
-	b.tokens += elapsed * rl.rate
-	if b.tokens > rl.capacity {
-		b.tokens = rl.capacity
+	if count == 1 {
+		// first request in this window — set the expiry now so the
+		// window actually resets after `window` duration
+		if err := rl.rdb.Expire(ctx, redisKey, rl.window).Err(); err != nil {
+			return false, fmt.Errorf("rate limiter failed to set expiry: %w", err)
+		}
 	}
-	b.lastRefill = now
 
-	if b.tokens < 1 {
-		return false
-	}
-	b.tokens--
-	return true
+	return count <= int64(rl.rate), nil
 }
 
-// RateLimit returns middleware that enforces the limiter per
-// authenticated API key. It MUST run after Auth — it reads the key
-// from context rather than the raw header, so throttling is tied to
-// the verified tenant, not a spoofable header value.
 func (rl *RateLimiter) RateLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key, ok := APIKeyFromContext(r.Context())
 		if !ok {
-			// Auth didn't run first, or this route is unauthenticated —
-			// either way, rate-limiting without an identity to key on
-			// doesn't make sense, so we fail closed here too.
 			http.Error(w, `{"error":"rate limiter requires authenticated request"}`, http.StatusInternalServerError)
 			return
 		}
 
-		if !rl.allow(key.ID) {
-			w.Header().Set("Retry-After", "1")
+		allowed, err := rl.allow(r.Context(), key.ID)
+		if err != nil {
+			// Fail OPEN on a Redis outage, not closed — a rate limiter
+			// backend being down should degrade to "unrestricted" rather
+			// than taking down the entire API. This is a deliberate
+			// trade-off: availability over strict enforcement during an
+			// infra incident.
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if !allowed {
+			w.Header().Set("Retry-After", fmt.Sprintf("%d", int(rl.window.Seconds())))
 			http.Error(w, `{"error":"rate limit exceeded"}`, http.StatusTooManyRequests)
 			return
 		}
 
-		next.ServeHTTP(w, r.WithContext(r.Context()))
+		next.ServeHTTP(w, r)
 	})
 }
-
-var _ auth.APIKey // keeps the auth import intentional/documented if unused elsewhere
