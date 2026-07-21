@@ -31,9 +31,9 @@ func NewRouter(
 	hub *websocketpkg.Hub,
 ) http.Handler {
 	r := chi.NewRouter()
-	wsHandler := &handlers.WorkspaceHandler{Store: wsStore}
+	wsHandler := &handlers.WorkspaceHandler{Store: wsStore, Audit: auditStore}
 	orgHandler := &handlers.OrganizationHandler{Store: orgStore, Audit: auditStore}
-	keyHandler := &handlers.APIKeyHandler{Store: store}
+	keyHandler := &handlers.APIKeyHandler{Store: store, Audit: auditStore}
 	billingHandler := &handlers.BillingHandler{Usage: usageStore, Orgs: orgStore}
 	jobHandler := &handlers.JobHandler{
 		Pool:   containerPool,

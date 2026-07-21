@@ -4,10 +4,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
+	"github.com/shreyaabaranwal/nexus/internal/audit"
 	"github.com/shreyaabaranwal/nexus/internal/auth"
 	"github.com/shreyaabaranwal/nexus/internal/workspace"
 )
@@ -22,12 +25,9 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
-// WorkspaceHandler holds the dependencies workspace endpoints need.
-// A struct with methods (not free functions) so the store can be
-// injected once at router setup instead of every handler reaching for
-// a global variable.
 type WorkspaceHandler struct {
 	Store workspace.Store
+	Audit audit.Store
 }
 
 type createWorkspaceRequest struct {
@@ -61,6 +61,19 @@ func (h *WorkspaceHandler) CreateWorkspace(w http.ResponseWriter, r *http.Reques
 	if err := h.Store.CreateSession(r.Context(), sess); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to persist session")
 		return
+	}
+
+	if err := h.Audit.Record(r.Context(), audit.Event{
+		ID:           generateJobID(),
+		TenantID:     key.TenantID,
+		ActorKeyID:   key.ID,
+		Action:       audit.ActionWorkspaceCreate,
+		ResourceType: "workspace",
+		ResourceID:   sess.ID,
+		Metadata:     map[string]interface{}{"workspace_id": req.WorkspaceID},
+		CreatedAt:    time.Now(),
+	}); err != nil {
+		log.Printf("failed to record audit event for workspace creation: %v", err)
 	}
 
 	writeJSON(w, http.StatusCreated, sess)
@@ -114,6 +127,19 @@ func (h *WorkspaceHandler) DeleteWorkspace(w http.ResponseWriter, r *http.Reques
 	if err := h.Store.UpdateSession(r.Context(), sess); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update session")
 		return
+	}
+
+	if err := h.Audit.Record(r.Context(), audit.Event{
+		ID:           generateJobID(),
+		TenantID:     key.TenantID,
+		ActorKeyID:   key.ID,
+		Action:       audit.ActionWorkspaceDelete,
+		ResourceType: "workspace",
+		ResourceID:   sessionID,
+		Metadata:     map[string]interface{}{},
+		CreatedAt:    time.Now(),
+	}); err != nil {
+		log.Printf("failed to record audit event for workspace deletion: %v", err)
 	}
 
 	// TODO(phase-runtime): signal the runtime to tear down the actual container.
