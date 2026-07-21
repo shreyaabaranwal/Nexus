@@ -142,7 +142,14 @@ func (h *WorkspaceHandler) DeleteWorkspace(w http.ResponseWriter, r *http.Reques
 		log.Printf("failed to record audit event for workspace deletion: %v", err)
 	}
 
-	// TODO(phase-runtime): signal the runtime to tear down the actual container.
+	// NOTE: no container teardown signal here by design — NEXUS's
+	// runtime uses a shared, reusable container pool (see
+	// runtime/pool/manager.go) rather than one persistent container
+	// per workspace. There is no dedicated container tied to this
+	// workspace to tear down. What actually matters on delete is that
+	// no further jobs can run against this workspace once deleted —
+	// enforced in JobHandler.CreateJob, which checks session state
+	// before accepting a new job.
 
 	writeJSON(w, http.StatusOK, sess)
 }

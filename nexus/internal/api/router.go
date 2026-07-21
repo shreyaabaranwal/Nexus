@@ -43,6 +43,7 @@ func NewRouter(
 		Store:  handlers.NewJobStore(),
 		Usage:  usageStore,
 		Audit:  auditStore,
+		WSStore: wsStore,
 	}
 
 	r.Use(middleware.RequestID)

@@ -19,16 +19,18 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/runtime/exec"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/pool"
 	"github.com/shreyaabaranwal/nexus/internal/websocket"
+	"github.com/shreyaabaranwal/nexus/internal/workspace"
 )
 
 type JobHandler struct {
-	Pool   *pool.Manager
-	Runner *exec.JobRunner
-	Policy policy.Policy
-	Hub    *websocket.Hub
-	Store  *JobStore
-	Usage  billing.Store
-	Audit  audit.Store
+	Pool    *pool.Manager
+	Runner  *exec.JobRunner
+	Policy  policy.Policy
+	Hub     *websocket.Hub
+	Store   *JobStore
+	Usage   billing.Store
+	Audit   audit.Store
+	WSStore workspace.Store
 }
 
 type createJobRequest struct {
@@ -56,6 +58,23 @@ func (h *JobHandler) CreateJob(w http.ResponseWriter, r *http.Request) {
 	workspaceID := chi.URLParam(r, "workspaceID")
 	if workspaceID == "" {
 		writeError(w, http.StatusBadRequest, "workspace id missing from path")
+		return
+	}
+
+	// NEW: reject job creation against a workspace that has been
+	// deleted. Previously this was never checked — a workspace could be
+	// deleted via DELETE /v1/workspaces/{id} and jobs could still be
+	// submitted against it afterward, since NEXUS's container pool is
+	// shared/reusable rather than one-container-per-workspace, so
+	// nothing about job execution itself depended on workspace state.
+	// This closes that gap at the API layer instead.
+	sess, err := h.WSStore.GetSession(r.Context(), workspaceID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	if sess.State == workspace.StateDeleted {
+		writeError(w, http.StatusConflict, "workspace has been deleted; cannot submit jobs against it")
 		return
 	}
 
@@ -134,21 +153,22 @@ func (h *JobHandler) runJob(jobID, workspaceID, organizationID, tenantID, actorK
 		WorkspaceID: workspaceID,
 		JobID:       jobID,
 		DurationMS:  result.DurationMS,
+		CPUSeconds:  result.CPUSeconds,
 		ExitCode:    result.ExitCode,
 		RecordedAt:  time.Now(),
 	}); err != nil {
 		log.Printf("failed to record usage for job %s: %v", jobID, err)
 	}
 
-	if err := h.Usage.Record(context.Background(), billing.UsageRecord{
-		ID:          generateJobID(),
-		TenantID:    organizationID,
-		WorkspaceID: workspaceID,
-		JobID:       jobID,
-		DurationMS:  result.DurationMS,
-		CPUSeconds:  result.CPUSeconds,
-		ExitCode:    result.ExitCode,
-		RecordedAt:  time.Now(),
+	if err := h.Audit.Record(context.Background(), audit.Event{
+		ID:           generateJobID(),
+		TenantID:     tenantID,
+		ActorKeyID:   actorKeyID,
+		Action:       audit.ActionJobExecute,
+		ResourceType: "job",
+		ResourceID:   jobID,
+		Metadata:     map[string]interface{}{"command": command, "exit_code": result.ExitCode, "duration_ms": result.DurationMS},
+		CreatedAt:    time.Now(),
 	}); err != nil {
 		log.Printf("failed to record audit event for job %s: %v", jobID, err)
 	}
