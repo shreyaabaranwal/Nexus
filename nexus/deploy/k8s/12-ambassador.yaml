@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nexus-ambassador
+  namespace: nexus
+spec:
+  replicas: 1
+  # NOTE: replicas > 1 is not actually safe yet — RateLimiter is
+  # in-memory per-pod (see the "multi-instance rate limiting" gap),
+  # so scaling this up would let each replica enforce its own quota
+  # independently instead of sharing one. Fix that before scaling.
+  selector:
+    matchLabels:
+      app: nexus-ambassador
+  template:
+    metadata:
+      labels:
+        app: nexus-ambassador
+    spec:
+      containers:
+        - name: ambassador
+          image: nexus-ambassador:latest # build + push this yourself; not published anywhere
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: nexus-secrets
+          volumeMounts:
+            - name: docker-sock
+              mountPath: /var/run/docker.sock
+          # NOTE: mounting the host's docker.sock is a real security
+          # concession — it gives this pod effectively root-equivalent
+          # access to the node's Docker daemon. Fine for a local
+          # kind/minikube demo; a production K8s deployment should NOT
+          # do this and should instead run sandboxed jobs as actual K8s
+          # Pods via the Kubernetes API, not via a shared Docker socket.
+      volumes:
+        - name: docker-sock
+          hostPath:
+            path: /var/run/docker.sock
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexus-ambassador
+  namespace: nexus
+spec:
+  selector:
+    app: nexus-ambassador
+  ports:
+    - port: 8080
+      targetPort: 8080
+  type: LoadBalancer
