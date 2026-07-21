@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/cors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/shreyaabaranwal/nexus/internal/api/handlers"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
@@ -51,6 +52,19 @@ func NewRouter(
 	}
 
 	r.Use(middleware.RequestID)
+	// CORS must run before any handler that a browser (not just curl)
+	// will call — without it, the browser silently blocks every
+	// cross-origin request from the Next.js dashboard (localhost:3000)
+	// to this API (localhost:8080) before it even reaches our handlers.
+	// AllowedOrigins is a specific origin, not "*" — wildcard origins
+	// are rejected by browsers when AllowCredentials is true.
+	r.Use(cors.Handler(cors.Options{
+		AllowedOrigins:   []string{"http://localhost:3000"},
+		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowedHeaders:   []string{"Authorization", "Content-Type"},
+		AllowCredentials: true,
+		MaxAge:           300,
+	}))
 	r.Use(middleware.Tracing("nexus-ambassador"))
 
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
