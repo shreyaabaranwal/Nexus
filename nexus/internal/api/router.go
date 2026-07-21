@@ -14,6 +14,7 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/policy"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/exec"
 	"github.com/shreyaabaranwal/nexus/internal/runtime/pool"
+	"github.com/shreyaabaranwal/nexus/internal/user"
 	websocketpkg "github.com/shreyaabaranwal/nexus/internal/websocket"
 	"github.com/shreyaabaranwal/nexus/internal/workspace"
 )
@@ -22,6 +23,7 @@ func NewRouter(
 	store auth.Store,
 	wsStore workspace.Store,
 	orgStore organization.Store,
+	userStore user.Store,
 	usageStore billing.Store,
 	auditStore audit.Store,
 	limiter *middleware.RateLimiter,
@@ -33,16 +35,17 @@ func NewRouter(
 	r := chi.NewRouter()
 	wsHandler := &handlers.WorkspaceHandler{Store: wsStore, Audit: auditStore}
 	orgHandler := &handlers.OrganizationHandler{Store: orgStore, Audit: auditStore}
+	userHandler := &handlers.UserHandler{Users: userStore, Orgs: orgStore}
 	keyHandler := &handlers.APIKeyHandler{Store: store, Audit: auditStore}
 	billingHandler := &handlers.BillingHandler{Usage: usageStore, Orgs: orgStore}
 	jobHandler := &handlers.JobHandler{
-		Pool:   containerPool,
-		Runner: jobRunner,
-		Policy: defaultPolicy,
-		Hub:    hub,
-		Store:  handlers.NewJobStore(),
-		Usage:  usageStore,
-		Audit:  auditStore,
+		Pool:    containerPool,
+		Runner:  jobRunner,
+		Policy:  defaultPolicy,
+		Hub:     hub,
+		Store:   handlers.NewJobStore(),
+		Usage:   usageStore,
+		Audit:   auditStore,
 		WSStore: wsStore,
 	}
 
@@ -55,6 +58,14 @@ func NewRouter(
 	})
 
 	r.Handle("/metrics", promhttp.Handler())
+
+	// Auth routes (signup/login) sit outside the authenticated group
+	// deliberately — a caller signing up or logging in doesn't have
+	// credentials yet by definition.
+	r.Route("/v1/auth", func(r chi.Router) {
+		r.Post("/signup", userHandler.Signup)
+		r.Post("/login", userHandler.Login)
+	})
 
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.Auth(store))

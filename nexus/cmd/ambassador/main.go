@@ -53,6 +53,7 @@ func main() {
 
 	store := postgres.NewAPIKeyStore(db)
 	wsStore := postgres.NewSessionStore(db)
+	userStore := postgres.NewUserStore(db)
 	orgStore := postgres.NewOrganizationStore(db)
 	usageStore := postgres.NewUsageStore(db)
 	auditStore := postgres.NewAuditStore(db)
@@ -88,7 +89,7 @@ func main() {
 
 	hub := websocket.NewHub()
 
-	router := api.NewRouter(store, wsStore, orgStore, usageStore, auditStore, limiter, containerPool, jobRunner, defaultPolicy, hub)
+	router := api.NewRouter(store, wsStore, orgStore, userStore, usageStore, auditStore, limiter, containerPool, jobRunner, defaultPolicy, hub)
 
 	addr := ":8080"
 	log.Printf("ambassador listening on %s", addr)
