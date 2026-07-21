@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #050505;
+  --color-bg-surface: #0A0A0C;
+  --color-bg-panel: #0F0F12;
+  --color-border: #1A1A1F;
+  --color-border-strong: #2A2A32;
+  --color-text-primary: #F5F5F7;
+  --color-text-secondary: #8A8A94;
+  --color-text-muted: #5A5A62;
+  --color-accent-blue: #4C8DFF;
+  --color-accent-purple: #8B5CF6;
+  --color-status-amber: #F59E0B;
+  --color-status-green: #10B981;
+  --color-status-red: #EF4444;
+  --color-status-gray: #6B7280;
+  --font-sans: var(--font-inter), system-ui, sans-serif;
+  --font-mono: var(--font-jbmono), monospace;
+}
+
+* {
+  border-color: var(--color-border);
+}
+
+body {
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+::selection {
+  background: var(--color-accent-blue);
+  color: var(--color-bg);
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  font-family: var(--font-mono);
+  border-width: 1px;
+  border-style: solid;
+}
+.status-created, .status-running {
+  background: color-mix(in srgb, var(--color-status-amber) 10%, transparent);
+  color: var(--color-status-amber);
+  border-color: color-mix(in srgb, var(--color-status-amber) 20%, transparent);
+}
+.status-success, .status-active {
+  background: color-mix(in srgb, var(--color-status-green) 10%, transparent);
+  color: var(--color-status-green);
+  border-color: color-mix(in srgb, var(--color-status-green) 20%, transparent);
+}
+.status-failed, .status-denied {
+  background: color-mix(in srgb, var(--color-status-red) 10%, transparent);
+  color: var(--color-status-red);
+  border-color: color-mix(in srgb, var(--color-status-red) 20%, transparent);
+}
+.status-deleted, .status-revoked {
+  background: color-mix(in srgb, var(--color-status-gray) 10%, transparent);
+  color: var(--color-status-gray);
+  border-color: color-mix(in srgb, var(--color-status-gray) 20%, transparent);
+}
