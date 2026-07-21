@@ -14,11 +14,6 @@ const (
 	deadLetterListKey = "nexus:jobs:dead_letter"
 )
 
-// RetryPolicy decides what happens to a task after it fails: retry
-// with backoff, or give up and move it to the dead-letter list. Kept
-// as its own type (not inlined in dispatcher.go) so the backoff curve
-// and attempt ceiling are one clearly-testable unit, not buried inside
-// the consume loop's control flow.
 type RetryPolicy struct {
 	queue *Queue
 	rdb   *redis.Client
@@ -28,19 +23,19 @@ func NewRetryPolicy(queue *Queue, rdb *redis.Client) *RetryPolicy {
 	return &RetryPolicy{queue: queue, rdb: rdb}
 }
 
-// backoffDuration grows exponentially with attempt number — 1s, 2s, 4s
-// — so a transient failure (e.g. a momentary Docker daemon hiccup)
-// gets retried quickly, while a task that keeps failing backs off
-// instead of hammering the runtime repeatedly.
 func backoffDuration(attempt int) time.Duration {
-	seconds := 1 << attempt // 1, 2, 4, 8...
+	seconds := 1 << attempt
 	return time.Duration(seconds) * time.Second
 }
 
 // HandleFailure decides the task's fate after a failed execution.
-// Acks the old attempt out of "processing" either way — it's either
-// being requeued as a new attempt, or permanently retired to the dead
-// letter list, but it must not remain in "processing" in either case.
+// CHANGED: retries are now scheduled via PushDelayed (a Redis sorted
+// set) instead of blocking this goroutine with time.Sleep. That
+// previous version tied up an entire worker for the whole backoff
+// duration — under load, retrying tasks would starve the pool of
+// workers available for new, unrelated tasks. Scheduling into Redis
+// and letting a separate promoter loop pick it back up means this
+// function returns immediately regardless of backoff length.
 func (r *RetryPolicy) HandleFailure(ctx context.Context, task QueuedTask, execErr error) error {
 	if err := r.queue.Ack(ctx, task); err != nil {
 		return fmt.Errorf("failed to ack failed task before retry decision: %w", err)
@@ -50,16 +45,13 @@ func (r *RetryPolicy) HandleFailure(ctx context.Context, task QueuedTask, execEr
 		return r.moveToDeadLetter(ctx, task, execErr)
 	}
 
-	// Sleeping inline here (rather than a delayed-queue mechanism) is a
-	// deliberate simplicity trade-off for now — it blocks the worker
-	// goroutine handling this specific task for the backoff duration,
-	// which is fine at NEXUS's current scale (a handful of workers) but
-	// would need a proper delayed-queue (e.g. Redis sorted set scored by
-	// ready-time) before this scales to many concurrent workers.
-	time.Sleep(backoffDuration(task.Attempt))
-
+	readyAt := time.Now().Add(backoffDuration(task.Attempt))
 	task.Attempt++
-	return r.queue.Push(ctx, task)
+
+	if err := r.queue.PushDelayed(ctx, task, readyAt); err != nil {
+		return fmt.Errorf("failed to schedule retry: %w", err)
+	}
+	return nil
 }
 
 func (r *RetryPolicy) moveToDeadLetter(ctx context.Context, task QueuedTask, execErr error) error {

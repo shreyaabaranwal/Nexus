@@ -91,7 +91,7 @@ func main() {
 		Policy: defaultPolicy,
 		Usage:  usageStore,
 	}
-
+    go dispatcher.RunPromoter(ctx)
 	log.Println("coordinator started — waiting for tasks")
 	dispatcher.Run(ctx)
 	log.Println("coordinator stopped")

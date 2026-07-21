@@ -13,6 +13,11 @@ import (
 	"github.com/shreyaabaranwal/nexus/internal/tracing"
 )
 
+// Dispatcher is a single worker's consume loop: pop a task, validate it
+// against policy, run it in a sandboxed container, then ack or retry
+// based on the outcome. Multiple Dispatchers can run concurrently
+// against the same Queue — Redis's BRPOPLPUSH makes that safe, since
+// each task is only ever delivered to one popper.
 type Dispatcher struct {
 	Queue  *Queue
 	Retry  *RetryPolicy
@@ -22,6 +27,9 @@ type Dispatcher struct {
 	Usage  billing.Store
 }
 
+// Run blocks forever, consuming tasks until ctx is cancelled. Intended
+// to be launched with `go dispatcher.Run(ctx)` — one goroutine per
+// worker, same shape as any long-running consumer loop.
 func (d *Dispatcher) Run(ctx context.Context) {
 	for {
 		select {
@@ -37,13 +45,48 @@ func (d *Dispatcher) Run(ctx context.Context) {
 			continue
 		}
 		if task == nil {
-			continue
+			continue // timeout, no task waiting — loop back and poll again
 		}
 
 		d.process(ctx, *task)
 	}
 }
 
+// RunPromoter periodically checks the delayed set for due retries and
+// moves them into the pending list. Runs as a separate goroutine
+// alongside Run — intended to be launched with
+// `go dispatcher.RunPromoter(ctx)` once per coordinator process, not
+// once per worker (unlike Run, which can have multiple concurrent
+// instances). This is what replaces the old blocking time.Sleep retry
+// approach: a retry's backoff is just sitting in Redis's delayed set
+// until this loop's next tick picks it up, so no worker goroutine is
+// ever occupied just waiting out a backoff period.
+func (d *Dispatcher) RunPromoter(ctx context.Context) {
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("retry promoter shutting down")
+			return
+		case <-ticker.C:
+			promoted, err := d.Queue.PromoteDueDelayed(ctx)
+			if err != nil {
+				log.Printf("promoter: failed to check delayed tasks: %v", err)
+				continue
+			}
+			if promoted > 0 {
+				log.Printf("promoter: promoted %d delayed task(s) to pending", promoted)
+			}
+		}
+	}
+}
+
+// process runs exactly one task end-to-end. Policy is checked BEFORE
+// touching the runtime — same principle as the /jobs HTTP handler in
+// Phase 3: a task the policy rejects should never cost a container
+// acquisition, whether it arrived via HTTP or via the coordinator.
 func (d *Dispatcher) process(ctx context.Context, task QueuedTask) {
 	ctx, span := tracing.Tracer("nexus-coordinator").Start(ctx, "process_task")
 	defer span.End()
