@@ -14,13 +14,17 @@ import (
 // APIKey represents a key record as stored in the database.
 // We never store the plaintext key — only its hash.
 type APIKey struct {
-	ID         string
-	TenantID   string
-	KeyHash    string
-	Role       Role // admin/agent/viewer — Role type defined in rbac.go
-	CreatedAt  time.Time
-	LastUsedAt *time.Time
-	Revoked    bool
+	ID             string
+	TenantID       string
+	OrganizationID string // links to organization.Organization.ID — the real
+	                       // multi-tenancy boundary; TenantID is being phased
+	                       // out in favor of this, kept for backward compat
+	                       // with existing rows until a migration backfills it.
+	KeyHash        string
+	Role           Role
+	CreatedAt      time.Time
+	LastUsedAt     *time.Time
+	Revoked        bool
 }
 
 // Store is the persistence interface apikey.go depends on. It's an

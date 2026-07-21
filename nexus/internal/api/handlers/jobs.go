@@ -76,7 +76,7 @@ func (h *JobHandler) CreateJob(w http.ResponseWriter, r *http.Request) {
 	jobID := generateJobID()
 	h.Store.Create(jobID)
 
-	go h.runJob(jobID, workspaceID, key.TenantID, req.Command)
+	go h.runJob(jobID, workspaceID, key.OrganizationID, req.Command)
 
 	writeJSON(w, http.StatusAccepted, createJobResponse{
 		JobID:    jobID,
