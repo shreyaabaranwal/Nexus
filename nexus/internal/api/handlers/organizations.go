@@ -4,17 +4,20 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
+	"github.com/shreyaabaranwal/nexus/internal/audit"
 	"github.com/shreyaabaranwal/nexus/internal/auth"
 	"github.com/shreyaabaranwal/nexus/internal/organization"
 )
 
 type OrganizationHandler struct {
 	Store organization.Store
+	Audit audit.Store
 }
 
 type createOrganizationRequest struct {
@@ -32,9 +35,6 @@ func (h *OrganizationHandler) CreateOrganization(w http.ResponseWriter, r *http.
 	}
 
 	if err := auth.Require(key.Role, auth.PermWorkspaceCreate); err != nil {
-		// Reusing PermWorkspaceCreate for now since organization creation
-		// doesn't have its own permission yet — this is a known gap worth
-		// revisiting once RBAC needs org-level granularity.
 		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
@@ -59,6 +59,19 @@ func (h *OrganizationHandler) CreateOrganization(w http.ResponseWriter, r *http.
 	if err := h.Store.Create(r.Context(), org); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create organization")
 		return
+	}
+
+	if err := h.Audit.Record(r.Context(), audit.Event{
+		ID:           generateJobID(),
+		TenantID:     key.TenantID,
+		ActorKeyID:   key.ID,
+		Action:       audit.ActionOrgCreate,
+		ResourceType: "organization",
+		ResourceID:   org.ID,
+		Metadata:     map[string]interface{}{"name": org.Name},
+		CreatedAt:    time.Now(),
+	}); err != nil {
+		log.Printf("failed to record audit event for org creation: %v", err)
 	}
 
 	writeJSON(w, http.StatusCreated, org)

@@ -43,7 +43,7 @@ func main() {
 	orgStore := postgres.NewOrganizationStore(db)
 	usageStore := postgres.NewUsageStore(db)
 	limiter := middleware.NewRateLimiter(5, 10)
-
+    auditStore := postgres.NewAuditStore(db)
 	dockerClient, err := docker.NewClient()
 	if err != nil {
 		log.Fatalf("failed to create docker client: %v", err)
@@ -74,8 +74,7 @@ func main() {
 
 	hub := websocket.NewHub()
 
-	router := api.NewRouter(store, wsStore, orgStore, usageStore, limiter, containerPool, jobRunner, defaultPolicy, hub)
-
+	router := api.NewRouter(store, wsStore, orgStore, usageStore, auditStore, limiter, containerPool, jobRunner, defaultPolicy, hub)
 	addr := ":8080"
 	log.Printf("ambassador listening on %s", addr)
 	if err := http.ListenAndServe(addr, router); err != nil {

@@ -7,6 +7,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/shreyaabaranwal/nexus/internal/api/handlers"
 	"github.com/shreyaabaranwal/nexus/internal/api/middleware"
+	"github.com/shreyaabaranwal/nexus/internal/audit"
 	"github.com/shreyaabaranwal/nexus/internal/auth"
 	"github.com/shreyaabaranwal/nexus/internal/billing"
 	"github.com/shreyaabaranwal/nexus/internal/organization"
@@ -22,6 +23,7 @@ func NewRouter(
 	wsStore workspace.Store,
 	orgStore organization.Store,
 	usageStore billing.Store,
+	auditStore audit.Store,
 	limiter *middleware.RateLimiter,
 	containerPool *pool.Manager,
 	jobRunner *exec.JobRunner,
@@ -30,7 +32,7 @@ func NewRouter(
 ) http.Handler {
 	r := chi.NewRouter()
 	wsHandler := &handlers.WorkspaceHandler{Store: wsStore}
-	orgHandler := &handlers.OrganizationHandler{Store: orgStore}
+	orgHandler := &handlers.OrganizationHandler{Store: orgStore, Audit: auditStore}
 	keyHandler := &handlers.APIKeyHandler{Store: store}
 	billingHandler := &handlers.BillingHandler{Usage: usageStore, Orgs: orgStore}
 	jobHandler := &handlers.JobHandler{
