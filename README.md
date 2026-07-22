@@ -11,7 +11,7 @@
 
 **A secure execution runtime for AI-generated code**
 
-*Sandboxed execution, policy enforcement, distributed coordination, and full observability — built and proven end-to-end.*
+*Sandboxed execution, policy enforcement, distributed coordination, usage-based billing, and full observability — built and proven end-to-end.*
 
 [![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white)](https://golang.org)
 [![Next.js](https://img.shields.io/badge/Next.js-15-black?logo=next.js)](https://nextjs.org)
@@ -22,7 +22,7 @@
 [![Tests](https://img.shields.io/badge/tests-18%20passing-brightgreen)]()
 [![Stripe](https://img.shields.io/badge/Stripe-test%20mode-635BFF?logo=stripe&logoColor=white)](https://stripe.com)
 
-[Quick Start](#local-setup) · [Architecture](#architecture) · [API Reference](#api-reference) · [Current Scope](#current-scope--what-actually-works) · [Contributing](#contributing)
+[Quick Start](#local-setup) · [Architecture](#architecture) · [Monetization Blueprint](#monetization-blueprint) · [API Reference](#api-reference) · [Current Scope](#current-scope--what-actually-works)
 
 </div>
 
@@ -33,12 +33,12 @@
 - [What is NEXUS](#what-is-nexus)
 - [The Problem](#the-problem)
 - [The Solution](#the-solution)
+- [Monetization Blueprint](#monetization-blueprint)
 - [Architecture](#architecture)
 - [Tech Stack](#tech-stack)
 - [Core Features](#core-features)
 - [Security Model](#security-model)
 - [Observability](#observability)
-- [Billing & Multi-tenancy](#billing--multi-tenancy)
 - [Dashboard](#dashboard)
 - [API Reference](#api-reference)
 - [Current Scope — what actually works](#current-scope--what-actually-works)
@@ -77,6 +77,62 @@ NEXUS provides a dedicated execution layer that:
 4. Streams results back live, meters real CPU usage, and logs every decision to an audit trail.
 
 No caller — human or AI — ever touches a container directly. This architectural rule, not a prompt instruction, is what makes NEXUS a security boundary.
+
+---
+
+## Monetization Blueprint
+
+### Market friction
+
+Any team letting AI agents execute code today faces a binary choice: give agents raw infrastructure access (dangerous, no isolation, no cost visibility) or build their own sandboxing/billing/observability layer from scratch (slow, expensive, easy to get wrong on the security side). NEXUS is that missing layer, sold as infrastructure rather than built in-house.
+
+### Target cohort
+
+- **AI product teams** shipping coding agents, autonomous background agents, or "run this for me" features who need execution isolation without building it themselves.
+- **Platforms offering code-execution-as-a-feature** (notebooks, AI IDEs, automation tools) that need a metered, policy-safe backend rather than raw Docker access.
+- **Internal platform/infra teams** at larger orgs who need auditable, policy-enforced sandboxes for AI workloads with real cost attribution per team.
+
+### Revenue mechanics — how NEXUS actually captures value
+
+NEXUS's monetization is not a bolt-on pricing page; it is wired directly into the execution path, which is what makes it defensible rather than aspirational:
+
+1. **Every job execution is metered at the source.** `internal/runtime/exec/job_runner.go` reads Docker's cgroup CPU stats before and after each execution, producing a real `CPUSeconds` value — not an estimate, not wall-clock time. This is the same measurement discipline cloud providers use for compute billing, applied at the sandbox level.
+2. **Usage rolls up per organization**, isolated by tenant, and is queryable live: `GET /v1/organizations/{orgID}/invoice` returns job count, total CPU-seconds, and computed cost for the current rolling 30-day window — no batch job, no delay.
+3. **Rates are plan-tier-driven** via a single rate-card map (`internal/billing/rates.go`):
+
+   | Tier | Rate | Positioning |
+   |---|---|---|
+   | Free | $0 / CPU-second | Metered but unbilled — onboarding, evaluation, low-volume use |
+   | Pro | $0.05 / CPU-second | Usage-based, self-serve-ready pricing for teams past the evaluation stage |
+   | Enterprise | $0.03 / CPU-second | Volume discount, positioned for higher-commitment accounts |
+
+4. **Billing converts to real payment infrastructure, not a mocked number.** `POST /v1/organizations/{orgID}/invoice/charge` creates an actual Stripe customer invoice (verified live in Stripe test mode) from the computed usage — the path from "code ran in a sandbox" to "a real invoice exists in a payment processor" is fully wired, not simulated.
+
+### Why usage-based, not flat subscription
+
+A flat monthly fee is the wrong primitive for compute-heavy AI execution: a team running 10 heavy jobs a day and a team running 10,000 lightweight jobs a day have wildly different infrastructure costs, and a flat fee either overcharges the light user or loses money on the heavy one. Metering actual CPU-seconds means the pricing model's cost basis and NEXUS's own infrastructure cost basis move together — the same design principle covered under [Billing & Multi-tenancy](#billing) in the technical documentation, viewed here from the revenue side instead of the engineering side.
+
+### Expansion and retention loop
+
+- **Free tier is metered from day one** (not a separate, disconnected trial system) — a team's real usage pattern is already visible in their invoice before they ever pay, making the free-to-paid conversion conversation data-driven rather than a cold pitch.
+- **Per-agent-type policies double as a natural upsell surface** — as teams need more agent types (data-agent, web-agent, security-agent) with distinct capabilities and higher resource ceilings, that maps cleanly onto tier upgrades without a separate feature-gating system to build.
+- **Audit logs and RBAC are the enterprise-tier lever** — compliance-minded buyers pay for exactly the auditability NEXUS already produces as a byproduct of its security architecture, not as a separately-built "enterprise features" bolt-on.
+
+### What's proven vs. what's the next monetization milestone
+
+| Capability | Status |
+|---|---|
+| Real CPU-based usage metering | Proven — live, per-organization, per-job |
+| Plan-tier rate card | Proven — free/pro/enterprise rates applied correctly |
+| Live invoice computation | Proven — rolling 30-day window, verified math |
+| Real Stripe customer + invoice creation | Proven — test-mode customer and invoice objects created and confirmed |
+| Stripe webhook (payment confirmation → status update) | Not yet built — invoices are created but payment completion isn't listened for |
+| Self-serve plan tier upgrade flow | Not yet built — tier changes are currently a manual/backend operation |
+| Persisted invoice history (vs. live rolling window) | Not yet built — the current invoice endpoint computes on demand, it does not store a dated ledger |
+
+This section is deliberately held to the same evidentiary standard as the rest of this README: every mechanism described above is wired into working code and has been independently verified, not projected.
+
+---
 
 ## Architecture
 
@@ -177,10 +233,11 @@ Task → Redis pending queue (BRPOPLPUSH)
 - RBAC with 3 roles (admin/agent/viewer) and 7 permissions, fail-closed on unknown roles
 - Organizations with plan tiers (free/pro/enterprise), linked to API keys for tenant isolation
 
-**Billing**
+**Billing** <a name="billing"></a>
 - Usage metered from real CPU-seconds, not wall-clock duration
 - Live, rolling 30-day invoice computation
 - Real Stripe customer and invoice creation (test mode) from computed usage
+- See [Monetization Blueprint](#monetization-blueprint) for the business framing of this system
 
 **Observability & Audit**
 - Prometheus metrics: job outcomes, duration histograms, policy denials, queue depth
@@ -209,20 +266,6 @@ Every layer is instrumented:
 - **Metrics** (GET /metrics, Prometheus format): nexus_job_executions_total, nexus_job_duration_seconds, nexus_policy_denials_total, nexus_queue_depth
 - **Tracing**: every HTTP request and every coordinator task carries an OpenTelemetry span, viewable in Jaeger
 - **Audit log**: queryable in Postgres (audit_logs table), one row per security-relevant action
-
-## Billing & Multi-tenancy
-
-Organizations are the tenancy boundary. Each API key or user account is linked to an organization; usage is metered per-organization from real CPU-seconds recorded on every job execution.
-
-```
-GET  /v1/organizations/{orgID}/invoice
-→ { job_count, total_cpu_seconds, cost_cents, period_start, period_end }
-
-POST /v1/organizations/{orgID}/invoice/charge
-→ { stripe_invoice_id, cost_cents, status }
-```
-
-Rates are set per plan tier (free = $0, pro = $0.05/CPU-second, enterprise = $0.03/CPU-second) and are trivially extensible via a single rate-card map.
 
 ## Dashboard
 
@@ -307,14 +350,16 @@ Documented honestly, not hidden:
 - **usage_records.tenant_id** semantically holds organization_id after a later refactor — functionally correct, but the column name is legacy and not yet renamed.
 - **Kubernetes for the Go binaries**: running Ambassador/Coordinator inside kind requires Docker-socket-in-Docker, which is fragile and not representative of a real production setup. The correct fix is a Kubernetes-API-native job runner (spawning real Pods via client-go instead of the Docker SDK) — a separate, larger feature, not implemented here.
 - **JWT-authenticated requests** show a synthetic actor ID in audit logs, since no real api_keys row backs a JWT session.
+- **Stripe webhook not yet built** — invoices are created in Stripe but payment completion events aren't listened for or reflected back into NEXUS (see Monetization Blueprint).
 
 ## Future Scope
 
+- Stripe webhook integration for payment confirmation and automated subscription status updates
+- Self-serve plan tier upgrades and a stored, dated invoice history (current invoice endpoint is a live rolling-window computation, not a persisted ledger)
 - Real CPU/memory metering feeding directly into Kubernetes-native job scheduling
 - Full LLM agent layer — distinct memory and prompts per agent type, not just distinct policies
 - Python/Node SDKs (folders scaffolded, not yet implemented)
 - Refresh-token flow for longer-lived dashboard sessions
-- Self-serve plan tier upgrades and a stored invoice history (current invoice endpoint is a live rolling-window computation, not a persisted ledger)
 
 ## Local Setup
 
@@ -328,8 +373,8 @@ Documented honestly, not hidden:
 ### Backend
 
 ```bash
-git clone https://github.com/<your-username>/nexus.git
-cd nexus
+git clone https://github.com/shreyaabaranwal/Nexus.git
+cd Nexus
 
 # Start infra
 docker-compose -f deploy/compose/docker-compose.yml up -d
