@@ -1,4 +1,3 @@
-
 <div align="center">
 
 ```
@@ -10,831 +9,410 @@
 ╚═╝  ╚═══╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚══════╝
 ```
 
-**Secure AI Agent Execution Runtime**
+**A secure execution runtime for AI-generated code**
 
-*Send your intent. Get back results. Never risk your infrastructure.*
+*Sandboxed execution, policy enforcement, distributed coordination, and full observability — built and proven end-to-end.*
 
-[![Go Version](https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go)](https://golang.org)
-[![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python)](https://python.org)
-[![Docker](https://img.shields.io/badge/Docker-required-2496ED?logo=docker)](https://docker.com)
-[![Redis](https://img.shields.io/badge/Redis-7.0+-DC382D?logo=redis)](https://redis.io)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15+-336791?logo=postgresql)](https://postgresql.org)
-[![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-enabled-F5A800?logo=opentelemetry)](https://opentelemetry.io)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+[![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white)](https://golang.org)
+[![Next.js](https://img.shields.io/badge/Next.js-15-black?logo=next.js)](https://nextjs.org)
+[![Docker](https://img.shields.io/badge/Docker-required-2496ED?logo=docker&logoColor=white)](https://docker.com)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791?logo=postgresql&logoColor=white)](https://postgresql.org)
+[![Redis](https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white)](https://redis.io)
+[![Kubernetes](https://img.shields.io/badge/Kubernetes-partial-326CE5?logo=kubernetes&logoColor=white)](https://kubernetes.io)
+[![Tests](https://img.shields.io/badge/tests-18%20passing-brightgreen)]()
+[![Stripe](https://img.shields.io/badge/Stripe-test%20mode-635BFF?logo=stripe&logoColor=white)](https://stripe.com)
 
-[**Quick Start**](#-local-setup) · [**Architecture**](#-architecture) · [**API Docs**](#-usage--api-reference) · [**Contributing**](#-contributing)
-
----
+[Quick Start](#local-setup) · [Architecture](#architecture) · [API Reference](#api-reference) · [Current Scope](#current-scope--what-actually-works) · [Contributing](#contributing)
 
 </div>
 
-## 🧭 Table of Contents
+---
 
-- [What is NEXUS?](#-what-is-nexus)
-- [The Problem](#-the-problem)
-- [The Solution](#-the-solution)
-- [Core Concepts](#-core-concepts)
-- [Architecture](#-architecture)
-- [Workflow Diagram](#-workflow-diagram)
-- [Tech Stack](#-tech-stack)
-- [Core Features](#-core-features)
-- [Observability & Security](#-observability--security)
-- [Current Scope](#-current-scope)
-- [Future Scope](#-future-scope)
-- [Use Cases](#-use-cases)
-- [Local Setup](#-local-setup)
-- [Usage & API Reference](#-usage--api-reference)
-- [Contributing](#-contributing)
+## Table of Contents
+
+- [What is NEXUS](#what-is-nexus)
+- [The Problem](#the-problem)
+- [The Solution](#the-solution)
+- [Architecture](#architecture)
+- [Tech Stack](#tech-stack)
+- [Core Features](#core-features)
+- [Security Model](#security-model)
+- [Observability](#observability)
+- [Billing & Multi-tenancy](#billing--multi-tenancy)
+- [Dashboard](#dashboard)
+- [API Reference](#api-reference)
+- [Current Scope — what actually works](#current-scope--what-actually-works)
+- [Known Limitations](#known-limitations)
+- [Future Scope](#future-scope)
+- [Local Setup](#local-setup)
+- [Testing](#testing)
+- [Project Structure](#project-structure)
+- [Contributing](#contributing)
 
 ---
 
-##  What is NEXUS?
+## What is NEXUS
 
-**NEXUS** is a **secure, multi-tenant AI agent execution platform** with a sandboxed runtime and distributed orchestration layer. It is the missing infrastructure layer between your application and the dangerous world of AI-generated code execution.
+NEXUS is a secure, policy-driven runtime for executing AI-generated or otherwise untrusted code. It sits between "an agent wants to run something" and "code actually executing on a machine," enforcing hard boundaries the entire way through — sandboxed containers, per-agent-type policies, and a full audit trail, not prompt-level trust.
 
-> *"You send a task to NEXUS. We decompose it, route it to specialized AI agents, execute everything inside isolated sandboxes with zero access to your infrastructure, and hand you back the result — like hiring a secure, autonomous engineering team that can never touch your production systems."*
+This is not a demo or a proof-of-concept README. Every capability listed under [Current Scope](#current-scope--what-actually-works) has been built, deployed against real infrastructure (Postgres, Redis, Docker, Stripe test mode, a local Kubernetes cluster), and verified against real requests — not just described.
 
-NEXUS is **not** a chatbot wrapper. It is not a simple code runner. It is:
+## The Problem
 
-- A **stateful execution layer** for AI agents with persistent workspaces
-- A **policy-driven security engine** that enforces runtime constraints at the infrastructure level — not via prompts
-- An **orchestration platform** that decomposes complex tasks into sub-tasks routed to specialized agents
-- A **production-grade SaaS foundation** with usage metering, multi-tenancy, and enterprise observability
+AI agents increasingly need to *execute* code, not just generate it — running scripts, analyzing data, fixing bugs, calling shell commands. This creates real risk:
 
----
+- AI-generated code is **untrusted by definition** — it can be wrong, unsafe, or adversarial.
+- Serverless platforms (Lambda-style) are stateless, offer no persistent workspace, and have no AI-specific risk controls.
+- Ad-hoc Docker scripts glued together by hand have no consistent policy, no observability, and no audit trail.
 
-##  The Problem
+There was no clean, reusable layer for *"execute this, and only this, under these exact constraints, with a record of what happened."*
 
-The modern AI stack has a **fundamental, unsolved security problem** that the entire industry is getting wrong.
+## The Solution
 
-### AI agents are being plugged directly into production infrastructure
+NEXUS provides a dedicated execution layer that:
 
-```
-Current Approach (DANGEROUS)
-─────────────────────────────────────────────
-  User → LLM Agent → Your Database
-                    → Your Filesystem  
-                    → Your APIs
-                    → Your Network
-─────────────────────────────────────────────
-  One jailbreak. One hallucination.
-  One prompt injection. Game over.
-```
+1. Accepts a task from a human (via the dashboard/API) or an AI planner.
+2. Validates it against a **policy engine** — different agent types get different allowed commands and resource limits.
+3. Executes it inside an **isolated container** — seccomp-filtered, non-root, read-only root filesystem, no network by default.
+4. Streams results back live, meters real CPU usage, and logs every decision to an audit trail.
 
-This creates catastrophic risks:
+No caller — human or AI — ever touches a container directly. This architectural rule, not a prompt instruction, is what makes NEXUS a security boundary.
 
-| Risk | Real-World Impact |
-|------|-----------------|
-|  **Uncontrolled code execution** | AI runs `rm -rf /`, `pip install malware`, exfiltrates secrets |
-|  **No resource limits** | A single runaway agent consumes all CPU/memory, taking down your service |
-|  **No audit trail** | You cannot know what an AI agent actually did in your system |
-|  **Prompt injection** | Malicious user input redirects agents to attack your own infra |
-|  **No isolation** | One compromised agent leaks data to all others |
-|  **Ephemeral context** | Agents lose state between calls; cannot complete multi-step tasks |
+## Architecture
 
-**The industry is solving the wrong problem.** Adding guardrails on top of an unsafe architecture is a band-aid on a bullet wound.
-
----
-
-##  The Solution
-
-NEXUS **flips the paradigm entirely.**
+NEXUS separates every request into three worlds, crossing a hard boundary called the **Airgap**:
 
 ```
- NEXUS Approach (SAFE)
-─────────────────────────────────────────────────────
-  User → Ambassador API
-            ↓
-       [ARCHITECTURAL AIRGAP — Physics, not Promises]
-            ↓
-       Task Planner → Agent Coordinator
-                           ↓
-                    Isolated Sandbox (Docker)
-                    ├── No host access
-                    ├── No internet (by default)
-                    ├── CPU/Memory/Time limits
-                    ├── Scoped filesystem only
-                    └── Policy enforcement
-            ↓
-       Result returned safely to User
-─────────────────────────────────────────────────────
-  Agents cannot reach your infra.
-  Not because we asked them nicely.
-  Because it is architecturally impossible.
-```
-
-The security in NEXUS is **guaranteed by infrastructure**, not by prompt engineering. Agents are physically and architecturally separated from your systems. They operate in a sovereign, isolated environment — a self-contained world that can only communicate with the outside through controlled, audited interfaces.
-
----
-
-##  Core Concepts
-
-### Session
-A persistent, isolated container environment with its own dedicated filesystem. Sessions are long-lived workspaces — not ephemeral one-shot functions.
-
-```
-Session Lifecycle:  CREATED → RUNNING → STOPPED → DELETED
-                       ↑                   ↓
-                       └───── RESUMED ─────┘
-```
-
-### Agent
-A specialized AI worker assigned to a specific domain of tasks. Agents are stateful within a session — they maintain context, memory, and progress across multi-step workflows. Agent types include:
-
-- `code-agent` — code generation, execution, debugging
-- `data-agent` — log parsing, data transformation, analysis
-- `file-agent` — file operations, format conversion
-- `web-agent` — controlled web access (explicit allowlist only)
-
-### Job (Execution)
-A discrete unit of work run inside a sandbox via `docker exec`. Jobs are:
-- **Concurrent** — multiple jobs run in parallel
-- **Async** — non-blocking, with streaming output
-- **Policy-governed** — every job is evaluated against the workspace policy before execution
-
-### Ambassador (API Gateway)
-The single entry point for all human interaction with NEXUS. Accepts natural language or structured task payloads, authenticates the caller, and hands off to the Task Planner. The Ambassador is the **only** interface across the airgap.
-
-### Task Planner
-An LLM-backed orchestrator that decomposes complex user tasks into a directed graph of sub-tasks. Routes each sub-task to the appropriate agent type based on capability matching.
-
-### Airgap
-The architectural boundary that makes NEXUS safe. Agent containers are placed in an isolated network namespace with:
-- No outbound internet access by default
-- No access to host filesystem
-- No access to other tenants' workspaces
-- Explicit allowlists for any external access (enforced at `iptables` / Tailscale mesh level)
-
-### Policy Engine
-A TOML-based declarative configuration that governs what agents are allowed to do within a workspace:
-
-```toml
-[policy]
-allow_commands = ["python", "node", "bash", "pip"]
-deny_commands  = ["curl", "wget", "nc", "ssh"]
-max_cpu_cores  = 2
-max_memory_mb  = 512
-max_exec_time_s = 30
-network_access  = false
-filesystem_root = "/workspace"
-```
-
----
-
-##  Architecture
-
-NEXUS is organized into six distinct architectural layers, each with a clear responsibility boundary.
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                     LAYER 0 — HUMAN INTERFACE                       │
-│         Ambassador REST/gRPC API · Python & Node SDKs               │
-│                    Dashboard UI (Next.js)                           │
-└────────────────────────────┬────────────────────────────────────────┘
-                             │  ▲
-                  ╔══════════╪══╪══════════╗
-                  ║    ARCHITECTURAL        ║
-                  ║       AIRGAP            ║
-                  ╚══════════╪══╪══════════╝
-                             │  │
-┌────────────────────────────▼──┴────────────────────────────────────┐
-│                    LAYER 1 — TASK PLANNER                           │
-│        LLM-backed Decomposer · Sub-task Router · Agent Selector     │
-└────────────────────────────┬───────────────────────────────────────┘
-                             │
-┌────────────────────────────▼───────────────────────────────────────┐
-│                  LAYER 2 — AGENT COORDINATOR                        │
-│          Redis Task Queue · Agent Pool Manager · Result Aggregator  │
-└────────┬───────────┬───────────┬──────────────┬─────────────────┬─-┘
-         │           │           │              │                 │
-┌────────▼─┐  ┌──────▼─┐  ┌─────▼──┐  ┌────────▼──┐  ┌──────────▼─┐
-│  code    │  │  data  │  │  file  │  │   web     │  │  custom    │
-│  agent   │  │  agent │  │  agent │  │   agent   │  │  agent     │
-└────────┬─┘  └──────┬─┘  └─────┬──┘  └────────┬──┘  └──────────┬─┘
-         └───────────┴──────┬────┴──────────────┘                │
-                            │                                     │
-┌───────────────────────────▼─────────────────────────────────────────┐
-│                  LAYER 3 — EXECUTION RUNTIME                         │
-│    Docker Workspace Manager · Job Runner · WebSocket Terminal        │
-│                      Policy Engine                                   │
-│  ┌──────────────────────────────────────────────────────────────┐   │
-│  │  Container A    Container B    Container C    Container N    │   │
-│  │  [Tenant 1]     [Tenant 1]     [Tenant 2]     [Tenant N]    │   │
-│  │  CPU: limited   CPU: limited   CPU: limited   CPU: limited  │   │
-│  │  NET: isolated  NET: isolated  NET: isolated  NET: isolated │   │
-│  └──────────────────────────────────────────────────────────────┘   │
-└────────────────────────────┬────────────────────────────────────────┘
-                             │
-┌────────────────────────────▼───────────────────────────────────────┐
-│                   LAYER 4 — STORAGE & STATE                         │
-│   Bind-mounted Filesystem · PostgreSQL Metadata · Redis Cache       │
-└────────────────────────────┬───────────────────────────────────────┘
-                             │
-┌────────────────────────────▼───────────────────────────────────────┐
-│                    LAYER 5 — OBSERVABILITY                           │
-│     OpenTelemetry Traces · Prometheus Metrics · Audit Log Pipeline  │
-│                    Grafana Dashboards                                │
-└────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-##  Workflow Diagram
-
-```
-User
- │
- │  POST /v1/tasks  {"task": "analyze these logs and fix the bug"}
- ▼
-Ambassador API (Go)
- │  ├─ Authenticate (API key → tenant lookup)
- │  ├─ Rate limit check
- │  └─ Emit OpenTelemetry trace span
- │
- ▼
-Task Planner (Python / LangGraph)
- │  ├─ LLM decomposes task into sub-task graph:
- │  │    [1] parse_logs → [2] identify_error → [3] write_fix → [4] run_tests
- │  └─ Assigns agent type to each node
- │
- ▼
-Agent Coordinator
- │  ├─ Pushes sub-tasks to Redis queue
- │  ├─ Resolves dependencies (DAG execution order)
- │  └─ Selects or spawns agents from pool
- │
- ├──────────────────────────────────────────────────────┐
- ▼                                                      ▼
-data-agent [sub-task 1]                       code-agent [sub-task 3]
- │  ├─ Request workspace from Runtime          │  ├─ Receives parsed error context
- │  ├─ Policy engine validates request         │  ├─ Generates patch in sandbox
- │  └─ Executes inside Docker container        │  └─ Runs tests via docker exec
- │       ├─ CPU: 1 core max                    │
- │       ├─ Memory: 256MB max                  │
- │       ├─ No network                         │
- │       └─ /workspace/logs only               │
- │                                             │
- └──────────────────┬──────────────────────────┘
-                    ▼
-            Result Aggregator
-             │  ├─ Merges outputs from all agents
-             │  ├─ Stores execution record in PostgreSQL
-             │  ├─ Emits usage metrics (CPU-sec, mem-GB)
-             │  └─ Closes OpenTelemetry trace
+┌──────────────────────────┐
+│      Human World          │
+│ Dashboard · REST API      │
+└────────────┬──────────────┘
              │
-             ▼
-        Ambassador API
+      Ambassador (auth, routing — never executes)
              │
-             ▼
-           User
-     {"status": "success", "result": "Bug fixed in line 47. Tests passing. Patch attached."}
+══════════ AIRGAP ══════════
+             │
+┌────────────▼──────────────┐
+│       AI World             │
+│ Planner (LLM) · Coordinator│
+└────────────┬──────────────┘
+             │
+┌────────────▼──────────────┐
+│   Execution World           │
+│ Policy Engine · Docker Sandbox │
+└────────────────────────────┘
 ```
 
----
+The **Ambassador** only authenticates and routes — it never executes anything. Everything that runs code goes through the **Execution World**, which is only reachable from the AI World, never directly from the Human World.
 
-##  Tech Stack
-
-### Runtime Core — Go
-The execution engine is written in Go for maximum performance and concurrency.
-
-| Component | Technology | Reason |
-|-----------|------------|--------|
-| HTTP API | `chi` router | Lightweight, idiomatic Go middleware |
-| WebSocket | `gorilla/websocket` | Battle-tested terminal streaming |
-| Container management | Docker SDK for Go | First-class API, goroutines per connection |
-| Database ORM | `sqlc` + `pgx` | Type-safe SQL, no reflection overhead |
-| Config | TOML policy files | Human-readable, auditable policy as code |
-
-### Agent Layer — Python
-AI orchestration is Python-first, where the ecosystem lives.
-
-| Component | Technology | Reason |
-|-----------|------------|--------|
-| Agent framework | `LangGraph` | State machine model for multi-step agents |
-| Agent service | `FastAPI` | Async, production-grade, auto OpenAPI |
-| LLM integration | `OpenAI` / `Anthropic` SDK | Best-in-class model access |
-| Inter-service | gRPC / internal HTTP | Go runtime ↔ Python agent service |
-
-### Infrastructure
-
-| Component | Technology | Purpose |
-|-----------|------------|---------|
-| Containers | **Docker** (MVP) → **Kubernetes** (scale) | Sandbox isolation |
-| Task queue | **Redis** + BullMQ pattern | Agent coordination, pub/sub |
-| Primary DB | **PostgreSQL** | Session metadata, tenant data, usage records |
-| Cache | **Redis** | Session state, WebSocket fan-out |
-| Networking | **Tailscale / iptables** | Airgap enforcement — the NEXUS security moat |
-| Secrets | **Vault** (optional) | API key management at scale |
-
-### Observability & Billing
-
-| Component | Technology | Purpose |
-|-----------|------------|---------|
-| Distributed tracing | **OpenTelemetry** | End-to-end request traces across all layers |
-| Metrics | **Prometheus** + **Grafana** | CPU-sec/tenant, queue depth, pool hit rate |
-| Billing | **Stripe** Usage API | CPU-second and exec-count metering |
-| Logs | Structured JSON | Audit trail with command, output, duration, policy decisions |
-
-### Frontend
-
-| Component | Technology |
-|-----------|------------|
-| Dashboard | **Next.js** (App Router) |
-| Styling | **Tailwind CSS** |
-| Real-time terminal | **xterm.js** + WebSocket |
-
----
-
-##  Core Features
-
-###  Architectural Airgap
-Agents live in a sovereign network namespace. They cannot reach your databases, APIs, or filesystem. This is enforced at the kernel networking level — not via system prompts. The boundary is physical.
-
-###  LLM-powered Task Decomposition
-Submit a complex goal in natural language. The Task Planner, backed by a frontier LLM and LangGraph state machines, breaks it into a dependency graph of sub-tasks and routes each to the most capable agent.
-
-###  Persistent Workspaces
-Sessions are long-lived containers with bind-mounted persistent storage. Files written during task execution survive agent restarts. Agents are stateful co-workers, not stateless functions.
-
-###  Policy Engine (TOML)
-Every workspace is governed by a declarative policy file. Allow/deny specific commands. Cap CPU, memory, execution time, and network access. This is your enterprise compliance and security moat.
-
-###  Real-time WebSocket Terminal
-Stream agent output live. Attach an interactive terminal to any running session. Watch execution happen in real time — critical for debugging and transparency.
-
-###  Concurrent Execution
-Multiple agents and jobs run in parallel across sessions. Goroutine-per-connection model in the runtime. Redis-coordinated task scheduling across the agent pool.
-
-###  Multi-tenancy
-Complete tenant isolation via namespaced workspaces. Each organization gets isolated containers, separate filesystem roots, and scoped database records. Enterprise tier gets VPC-level separation.
-
-###  Usage Metering
-Every CPU-second and memory-GB is tracked per tenant. Usage events are emitted to Stripe on job completion. Pay-as-you-go billing built in from day one.
-
-###  RBAC
-Three built-in roles with fine-grained permission boundaries:
-
-| Role | Capabilities |
-|------|-------------|
-| `admin` | Full access: create/delete workspaces, manage policies, view all logs |
-| `agent` | Execute jobs, read/write workspace filesystem, stream terminal |
-| `viewer` | Read-only: view logs, execution history, metrics |
-
-###  Session Recovery
-Session metadata is persisted in PostgreSQL. On restart, NEXUS automatically reconciles with Docker — recovering running containers, cleaning up orphans, and restoring workspace state. No lost work.
-
----
-
-##  Observability & Security
-
-### Observability Stack
+### Request lifecycle
 
 ```
-Request enters NEXUS
-       │
-       ▼
-[OpenTelemetry SDK] — trace span created (Go layer)
-       │
-       ├──→ Ambassador API span
-       ├──→ Task Planner span (Python)
-       ├──→ Agent execution span
-       └──→ Container exec span
-                    │
-                    ▼
-             [Jaeger / Tempo]  ← distributed traces
-             [Prometheus]      ← metrics
-             [Grafana]         ← dashboards
-             [Audit log sink]  ← immutable event log
+Client
+  │  POST /v1/workspaces/{id}/jobs {command}
+  ▼
+Ambassador — auth (API key or JWT) → RBAC check → rate limit
+  ▼
+Policy Engine — validate command against caller's agent-type policy
+  ▼ (rejected → 403 + audit log, container never touched)
+  ▼ (allowed)
+Container Pool — acquire a warm, sandboxed container
+  ▼
+Docker exec — seccomp, non-root, resource-limited
+  ▼
+Result — exit code, stdout/stderr, real CPU-seconds (via ContainerStats)
+  ▼
+Container wiped and returned to pool · Usage recorded · Audit logged
 ```
 
-**Metrics tracked (Prometheus):**
+### Distributed coordination path
 
-| Metric | Description |
-|--------|-------------|
-| `nexus_exec_duration_seconds` | Execution time per job, per tenant |
-| `nexus_cpu_seconds_total` | CPU consumption per workspace |
-| `nexus_container_pool_hit_rate` | Container reuse efficiency |
-| `nexus_queue_depth` | Redis task queue backlog |
-| `nexus_policy_denials_total` | Policy violation attempts |
-| `nexus_active_sessions` | Live container count |
-
-**Audit log format (structured JSON):**
-```json
-{
-  "timestamp": "2026-05-01T14:32:00Z",
-  "tenant_id": "org_abc123",
-  "session_id": "ses_xyz789",
-  "job_id": "job_001",
-  "command": "python fix.py",
-  "exit_code": 0,
-  "duration_ms": 1243,
-  "cpu_seconds": 0.89,
-  "memory_peak_mb": 187,
-  "policy_decision": "ALLOWED",
-  "agent_type": "code-agent"
-}
-```
-
-### Security Architecture
+For asynchronous, queued work, tasks flow through a separate Redis-backed coordinator:
 
 ```
-Defense-in-depth: 5 layers
-
-Layer 1: API Authentication
-  └─ API keys per tenant, hashed in DB, rate-limited per key
-
-Layer 2: Authorization  
-  └─ RBAC middleware — every request checks role permissions
-
-Layer 3: Policy Engine
-  └─ Command allowlist/denylist evaluated before every exec
-
-Layer 4: Container Isolation
-  └─ Each session = separate Docker container
-  └─ Linux namespaces: PID, NET, MNT, USER
-  └─ seccomp profiles, read-only root filesystem
-
-Layer 5: Network Airgap
-  └─ iptables rules: DROP all outbound by default
-  └─ Explicit allowlist via Tailscale ACLs
-  └─ Zero host network access
+Task → Redis pending queue (BRPOPLPUSH)
+  → Dispatcher pops, validates against per-agent-type policy
+  → Executes via the same container pool as the HTTP path
+  → On infra failure: PushDelayed into a Redis sorted set (exponential backoff)
+  → Promoter loop (1s ticker) moves due retries back to pending
+  → After 3 attempts: moved to a dead-letter queue
 ```
 
----
+## Tech Stack
 
-##  Current Scope
+| Layer | Technology | Why |
+|---|---|---|
+| API / Runtime | Go, chi | Concurrency and performance for the request/execution path |
+| Sandbox | Docker, seccomp, Linux namespaces | Isolation primitives; ContainerStatsOneShot for real CPU measurement |
+| Metadata store | PostgreSQL | Relational integrity for tenants, orgs, usage, audit logs (JSONB for flexible metadata) |
+| Queue / Cache | Redis | Atomic primitives (BRPOPLPUSH, sorted sets, INCR) for the reliable queue, delayed retries, and shared rate limiting |
+| Task planning | Ollama (local LLM) | Free, local task decomposition via a pluggable LLMProvider interface (OpenAI/Anthropic swap-in ready) |
+| Metrics | Prometheus + Grafana | Job outcomes, duration histograms, policy denials, queue depth |
+| Tracing | OpenTelemetry + Jaeger | Distributed traces across the ambassador and coordinator |
+| Auth | API keys (SHA-256) + JWT (bcrypt passwords) | Dual-auth: machine keys for programmatic access, JWT for human sessions |
+| Billing | Stripe (test mode) | Real customer + invoice creation from computed usage |
+| Frontend | Next.js 15, TypeScript, Tailwind, Framer Motion, xterm.js | Dashboard for workspace/job management and live terminal streaming |
+| Orchestration (partial) | Kubernetes (kind) | Postgres/Redis manifests verified on a local cluster |
 
-NEXUS is currently in **Phase 3 (Active Development)**.
+## Core Features
 
-**What works today:**
+**Runtime & Execution**
+- Warm, reusable Docker sandbox pool with wipe-before-recycle hygiene
+- Seccomp profiles, non-root execution, read-only root filesystem, no network by default
+- Real CPU-second measurement via Docker's cgroup stats (not wall-clock time)
+- Sync and async job execution, with live WebSocket output streaming
 
-- ✅ Docker sandbox runtime — container-per-session with full isolation
-- ✅ REST API for workspace management (create, start, stop, delete sessions)
-- ✅ Job execution via `docker exec` with async result streaming
-- ✅ WebSocket interactive terminal
-- ✅ Scoped filesystem (upload, download, no path traversal)
-- ✅ Session persistence — SQLite → PostgreSQL metadata store
-- ✅ RBAC (admin / agent / viewer roles)
-- ✅ Structured JSON audit logs
-- ✅ Policy engine (TOML) — command allow/deny, resource limits
-- ✅ Basic LangGraph agent with task decomposition (2-3 step tasks)
-- ✅ Redis task queue connecting Go runtime and Python agent service
-- ✅ Airgap — iptables-based network isolation per container
-- ✅ OpenTelemetry instrumentation (Go layer)
-- ✅ Docker Compose local development environment
+**Policy & Agent Specialization**
+- TOML-based policy schema: allow/deny command lists, resource ceilings (CPU, memory, exec time)
+- Per-agent-type policy registry — code-agent, data-agent, file-agent, web-agent each get distinct allowed commands and limits, enforced at dispatch time, not just labeled differently
+- Hard safety ceilings (8192MB memory, 300s exec time) independent of any user-supplied policy
 
----
+**Planning & Coordination**
+- DAG-based task decomposition with topological sort and cycle detection
+- LLM-backed decomposition via Ollama, behind a provider-agnostic interface
+- Redis-backed reliable queue, delayed retry with exponential backoff, dead-letter queue after 3 attempts
 
-##  Future Scope
+**Auth, Identity & Multi-tenancy**
+- API keys (nx_-prefixed, SHA-256 hashed) and JWT sessions (bcrypt-hashed passwords) — both resolve identically server-side
+- RBAC with 3 roles (admin/agent/viewer) and 7 permissions, fail-closed on unknown roles
+- Organizations with plan tiers (free/pro/enterprise), linked to API keys for tenant isolation
 
-**Phase 4 — Observability (Q3 2026)**
-- [ ] Full OpenTelemetry across Go + Python layers
-- [ ] Prometheus metrics server + Grafana dashboards
-- [ ] Execution replay — replayable audit trails for agent sessions
-- [ ] Anomaly detection on policy violation patterns
+**Billing**
+- Usage metered from real CPU-seconds, not wall-clock duration
+- Live, rolling 30-day invoice computation
+- Real Stripe customer and invoice creation (test mode) from computed usage
 
-**Phase 5 — SaaS Launch (Q4 2026)**
-- [ ] Multi-tenant namespacing with namespace-per-org
-- [ ] Stripe usage-based billing (CPU-second + exec-count metering)
-- [ ] Next.js dashboard — workspace management, live logs, billing
-- [ ] API key management UI
-- [ ] Container pooling — pre-warmed containers for cold-start elimination
-- [ ] Public beta
+**Observability & Audit**
+- Prometheus metrics: job outcomes, duration histograms, policy denials, queue depth
+- Grafana dashboards built against real metric data
+- OpenTelemetry distributed tracing exported to Jaeger
+- Structured JSON audit log covering 6 action types (workspace create/delete, job execute, policy deny, API key create/revoke, organization create)
 
-**Phase 6 — Enterprise & Scale (2027)**
-- [ ] Kubernetes-native runtime — namespace-per-tenant, K8s NetworkPolicy
-- [ ] VPC-level tenant isolation (enterprise tier)
-- [ ] Session snapshots & prebuilds — save and restore workspace state
-- [ ] Advanced agent specialization marketplace
-- [ ] Distributed agent execution across multi-node clusters
-- [ ] Agent tracing — visual graph of agent decision paths
-- [ ] Self-healing agent logic — agents diagnose failures and retry with alternate strategies
-- [ ] Shared knowledge library — agents contribute learnings to per-tenant knowledge base
-- [ ] SOC 2 Type II compliance package
+## Security Model
 
----
+Security is layered, not a single feature:
 
-##  Use Cases
+```
+API Key / JWT → RBAC → Policy Engine → Container Isolation
+              → Network Isolation → Filesystem Isolation → Audit Log
+```
 
-| Use Case | Description |
-|----------|-------------|
-|  **AI Copilot Backend** | Safely run code generated by your AI coding assistant — no risk to production |
-|  **Secure Code Interpreter** | Build a ChatGPT Code Interpreter clone with enterprise-grade isolation |
-|  **Automation Pipelines** | Multi-step data pipelines orchestrated by AI agents, executed safely |
-|  **Dev Sandboxes** | Ephemeral or persistent dev environments spun up via API |
-|  **Multi-Agent Research** | Coordinate multiple specialized agents on complex research workflows |
-|  **CI/CD Auto-Debugging** | Agents that read failed CI logs, write fixes, and run tests — all isolated |
-|  **Data Workflow Automation** | ETL, log analysis, report generation — all in sandboxed containers |
-|  **Enterprise AI Governance** | Full audit trail and policy enforcement for AI usage compliance |
+- **Zero-trust execution** — nothing runs without an explicit policy allow, checked before any container is touched.
+- **Fail-closed for security decisions** — an unrecognized role or agent type gets no permissions, never elevated ones.
+- **Fail-open for availability** — if Redis (backing the rate limiter) goes down, requests are allowed through rather than taking down the whole API; a documented, deliberate trade-off favoring availability over strict enforcement during infra incidents.
+- **Full auditability** — every workspace, job, policy decision, and credential change is logged with actor, resource, and metadata.
 
----
+## Observability
 
-##  Local Setup
+Every layer is instrumented:
+
+- **Metrics** (GET /metrics, Prometheus format): nexus_job_executions_total, nexus_job_duration_seconds, nexus_policy_denials_total, nexus_queue_depth
+- **Tracing**: every HTTP request and every coordinator task carries an OpenTelemetry span, viewable in Jaeger
+- **Audit log**: queryable in Postgres (audit_logs table), one row per security-relevant action
+
+## Billing & Multi-tenancy
+
+Organizations are the tenancy boundary. Each API key or user account is linked to an organization; usage is metered per-organization from real CPU-seconds recorded on every job execution.
+
+```
+GET  /v1/organizations/{orgID}/invoice
+→ { job_count, total_cpu_seconds, cost_cents, period_start, period_end }
+
+POST /v1/organizations/{orgID}/invoice/charge
+→ { stripe_invoice_id, cost_cents, status }
+```
+
+Rates are set per plan tier (free = $0, pro = $0.05/CPU-second, enterprise = $0.03/CPU-second) and are trivially extensible via a single rate-card map.
+
+## Dashboard
+
+A Next.js dashboard (dark, Linear/Vercel-styled) provides:
+
+- Signup/login (JWT-based sessions)
+- Workspace creation and lifecycle (create → run jobs → delete)
+- Live job execution with a real-time terminal panel (xterm.js over WebSocket), falling back gracefully to polled results if the job completes before the socket connects
+- API key creation/revocation
+- Live billing view with one-click Stripe invoice generation
+
+The dashboard is wired to real endpoints only — no mocked data, no fabricated history views for endpoints that don't exist server-side.
+
+## API Reference
+
+All endpoints below are implemented and verified.
+
+```
+POST   /v1/auth/signup                          { email, password, organization_id }
+POST   /v1/auth/login                           { email, password } -> { token, user }
+
+POST   /v1/organizations                        { name, email } -> org
+GET    /v1/organizations/{orgID}
+GET    /v1/organizations/{orgID}/invoice
+POST   /v1/organizations/{orgID}/invoice/charge
+
+POST   /v1/api-keys                             { role: admin|agent|viewer } -> { plaintext_key }
+DELETE /v1/api-keys/{keyID}
+
+POST   /v1/workspaces                           { workspace_id } -> session
+GET    /v1/workspaces/{workspaceID}
+DELETE /v1/workspaces/{workspaceID}
+
+POST   /v1/workspaces/{workspaceID}/jobs        { command: string[] } -> { job_id, status } (202, async)
+GET    /v1/workspaces/{workspaceID}/jobs/{jobID}
+
+GET    /ws/jobs/{jobID}/terminal                (WebSocket — live output while job runs)
+
+GET    /health
+GET    /metrics                                 (Prometheus format)
+```
+
+Auth: `Authorization: Bearer <token>` — accepts either an API key (nx_...) or a JWT issued by /v1/auth/login.
+
+## Current Scope — what actually works
+
+Every row below has been built and independently verified (curl requests, direct Postgres queries, or dashboard interaction) — not just implemented and assumed working.
+
+| Capability | Status |
+|---|---|
+| Sandboxed Docker execution (seccomp, non-root, no-network) | Proven |
+| Policy engine (allow/deny, resource limits) | Proven — unit tests + live tests |
+| Auth: API keys + JWT (dual) | Proven — signup, login, JWT-authenticated request |
+| RBAC (admin/agent/viewer) | Proven — unit tests + live permission denial |
+| Organizations + multi-tenancy | Proven |
+| Workspace/session state machine | Proven — unit tests + deleted-workspace job rejection |
+| Sync + async job execution | Proven |
+| WebSocket live terminal | Proven (see Known Limitations) |
+| LLM task decomposition (Ollama) | Pipeline proven; local model quality is weak (see limitations) |
+| Redis-backed coordinator + dispatcher | Proven |
+| Delayed retry + dead-letter queue | Proven — full 3-attempt lifecycle observed via a genuine timeout |
+| Agent specialization (per-type policy) | Proven — identical command, different agent type, different outcome |
+| Prometheus + Grafana | Proven — dashboards built from real job/policy data |
+| OpenTelemetry + Jaeger tracing | Proven — spans visible in Jaeger UI |
+| Real CPU measurement (not wall-clock) | Proven — CPU-bound vs. idle jobs measurably distinguishable |
+| Audit logs (6 action types) | Proven |
+| Usage-based billing math | Proven — CPU-seconds times rate, verified against expected cost |
+| Stripe integration | Proven — real test-mode customer and invoice created |
+| Kubernetes | Partial — Postgres/Redis verified on a kind cluster; Ambassador/Coordinator not deployed (see limitations) |
+| Unit tests | 18 tests passing across policy, auth, workspace, planner, billing packages |
+| Multi-instance rate limiting | Proven — Redis-backed, shared counter, 429 after limit confirmed |
+| Dashboard (Next.js) | Proven — full signup-to-job-execution flow verified live |
+
+## Known Limitations
+
+Documented honestly, not hidden:
+
+- **LLM task decomposition quality**: local Ollama models (3B–7B) reliably collapse multi-step task descriptions into a single node rather than a real dependency graph. The pipeline (parse, validate, topological order) is fully proven independent of model quality; a larger hosted model would be a drop-in improvement via the existing LLMProvider interface.
+- **WebSocket terminal timing**: a client must connect while the job is running to see live output. If the job finishes before the socket connects, no historical replay is available — the dashboard falls back to the polled final result in that case.
+- **Retry triggers only on infrastructure failures** (container acquire failures, exec/timeout errors), not on application-level non-zero exit codes — this is a deliberate design choice, not a bug: a genuinely broken script will fail identically on every retry.
+- **No dedicated container per workspace** — the pool is shared and reused across all workspaces, so "deleting a workspace" cannot "tear down its container" (there isn't one). The real fix implemented instead: job submission against a deleted workspace is rejected outright.
+- **usage_records.tenant_id** semantically holds organization_id after a later refactor — functionally correct, but the column name is legacy and not yet renamed.
+- **Kubernetes for the Go binaries**: running Ambassador/Coordinator inside kind requires Docker-socket-in-Docker, which is fragile and not representative of a real production setup. The correct fix is a Kubernetes-API-native job runner (spawning real Pods via client-go instead of the Docker SDK) — a separate, larger feature, not implemented here.
+- **JWT-authenticated requests** show a synthetic actor ID in audit logs, since no real api_keys row backs a JWT session.
+
+## Future Scope
+
+- Real CPU/memory metering feeding directly into Kubernetes-native job scheduling
+- Full LLM agent layer — distinct memory and prompts per agent type, not just distinct policies
+- Python/Node SDKs (folders scaffolded, not yet implemented)
+- Refresh-token flow for longer-lived dashboard sessions
+- Self-serve plan tier upgrades and a stored invoice history (current invoice endpoint is a live rolling-window computation, not a persisted ledger)
+
+## Local Setup
 
 ### Prerequisites
 
-| Tool | Version | Install |
-|------|---------|---------|
-| Go | 1.22+ | [go.dev](https://go.dev/dl/) |
-| Python | 3.11+ | [python.org](https://python.org) |
-| Docker | 24.0+ | [docs.docker.com](https://docs.docker.com/get-docker/) |
-| Docker Compose | 2.0+ | Included with Docker Desktop |
-| Make | any | system package manager |
+- Go 1.22+
+- Node.js 18+
+- Docker
+- PostgreSQL 16, Redis 7 (via the provided docker-compose.yml)
 
-### Clone & Configure
+### Backend
 
 ```bash
-git clone https://github.com/yourusername/nexus.git
+git clone https://github.com/<your-username>/nexus.git
 cd nexus
-cp config/config.example.toml config/config.toml
+
+# Start infra
+docker-compose -f deploy/compose/docker-compose.yml up -d
+
+# Run migrations (apply each file in migrations/ in order)
+for f in migrations/*.sql; do
+  psql "postgres://nexus:nexus@localhost:5432/nexus" -f "$f"
+done
+
+# Environment
+cp .env.example .env
+# fill in STRIPE_SECRET_KEY if you want billing charge tests
+
+# Run
+go run ./cmd/ambassador     # API server, :8080
+go run ./cmd/coordinator    # background dispatcher (separate terminal)
 ```
 
-Edit `config/config.toml`:
-
-```toml
-[server]
-port = 8080
-host = "0.0.0.0"
-
-[database]
-url = "postgres://nexus:nexus@localhost:5432/nexus"
-
-[redis]
-url = "redis://localhost:6379"
-
-[docker]
-socket = "/var/run/docker.sock"
-default_image = "nexus-sandbox:latest"
-
-[auth]
-admin_api_key = "your-admin-key-here"
-
-[agent]
-openai_api_key = "sk-..."        # or use Anthropic
-service_url = "http://localhost:8001"
-```
-
-### Build & Start (Full Stack)
+### Frontend
 
 ```bash
-# Build the sandbox base image
-make build-sandbox-image
-
-# Start infrastructure (Postgres, Redis)
-docker compose up -d postgres redis
-
-# Run database migrations
-make migrate
-
-# Start the Go runtime
-make run-runtime
-
-# In a new terminal — start the Python agent service
-cd agent && pip install -r requirements.txt
-uvicorn main:app --port 8001 --reload
-
-# (Optional) Start the Next.js dashboard
-cd dashboard && npm install && npm run dev
+cd dashboard
+npm install
+echo "NEXT_PUBLIC_API_BASE_URL=http://localhost:8080" > .env.local
+npm run dev                 # http://localhost:3000
 ```
 
-### Verify Installation
+### Verify
 
 ```bash
-# Health check
 curl http://localhost:8080/health
-
-# Create a workspace
-curl -X POST http://localhost:8080/v1/workspaces \
-  -H "Authorization: Bearer your-admin-key-here" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "test-workspace", "image": "nexus-sandbox:latest"}'
+# {"status":"ok"}
 ```
 
-### Docker Compose (Full Stack, One Command)
+Then open http://localhost:3000, sign up against an organization you've created via POST /v1/organizations, and create a workspace.
+
+## Testing
 
 ```bash
-# Start everything
-docker compose --profile full up -d
-
-# View logs
-docker compose logs -f nexus-runtime
-
-# Stop everything
-docker compose down
+go test ./... -v
 ```
 
-### Architecture (Local Setup)
+18 tests across internal/policy, internal/auth, internal/workspace, internal/planner, and internal/billing — covering policy validation, command allow/deny logic, RBAC permission resolution, API key hashing, session state machine transitions, DAG cycle detection, and billing cost calculation.
+
+## Project Structure
 
 ```
-localhost:3000  →  Next.js Dashboard
-localhost:8080  →  NEXUS Runtime API (Go)
-localhost:8001  →  Agent Service (Python/FastAPI)
-localhost:5432  →  PostgreSQL
-localhost:6379  →  Redis
-localhost:16686 →  Jaeger UI (traces)
-localhost:9090  →  Prometheus
-localhost:3001  →  Grafana
+nexus/
+├── cmd/
+│   ├── ambassador/         # API server entrypoint
+│   └── coordinator/        # background dispatcher entrypoint
+├── internal/
+│   ├── api/                 # handlers, middleware, router
+│   ├── auth/                 # API keys, JWT, RBAC, password hashing
+│   ├── billing/               # usage, rates, invoices, Stripe client
+│   ├── agent/                  # per-agent-type policy registry
+│   ├── coordinator/              # Redis queue, dispatcher, retry
+│   ├── organization/               # multi-tenancy
+│   ├── policy/                       # policy schema, validation
+│   ├── planner/                        # DAG, LLM-backed decomposition
+│   ├── runtime/                          # docker, pool, exec, isolation
+│   ├── storage/                            # postgres, redis clients
+│   ├── tracing/, metrics/, audit/, websocket/, workspace/, user/
+├── dashboard/                # Next.js frontend
+├── deploy/
+│   ├── compose/                # docker-compose (postgres, redis, grafana, prometheus, jaeger)
+│   └── k8s/                     # Kubernetes manifests (partial — see limitations)
+├── migrations/                # numbered SQL migrations
+└── configs/policies/           # example policy TOML files
 ```
 
----
+## Contributing
 
-##  Usage & API Reference
-
-### Create a Workspace
-
-```bash
-POST /v1/workspaces
-Authorization: Bearer <api-key>
-
-{
-  "name": "my-workspace",
-  "image": "nexus-sandbox:python311",
-  "policy": {
-    "allow_commands": ["python", "pip", "bash"],
-    "deny_commands": ["curl", "wget"],
-    "max_cpu_cores": 2,
-    "max_memory_mb": 512,
-    "max_exec_time_s": 60,
-    "network_access": false
-  }
-}
-
-# Response
-{
-  "workspace_id": "ws_abc123",
-  "status": "running",
-  "created_at": "2026-05-01T12:00:00Z"
-}
-```
-
-### Execute a Job
-
-```bash
-POST /v1/workspaces/{workspace_id}/jobs
-Authorization: Bearer <api-key>
-
-{
-  "command": "python analyze.py",
-  "async": true
-}
-
-# Response (streaming via WebSocket or polling)
-{
-  "job_id": "job_xyz789",
-  "status": "running",
-  "stream_url": "ws://localhost:8080/v1/jobs/job_xyz789/stream"
-}
-```
-
-### Submit a Task (AI Agent)
-
-```bash
-POST /v1/tasks
-Authorization: Bearer <api-key>
-
-{
-  "task": "Read the logs in /workspace/app.log, find the error, write a Python fix, and run tests.",
-  "workspace_id": "ws_abc123",
-  "agent_config": {
-    "max_steps": 10,
-    "agent_types": ["data-agent", "code-agent"]
-  }
-}
-
-# Response
-{
-  "task_id": "task_001",
-  "status": "queued",
-  "result_url": "/v1/tasks/task_001/result"
-}
-```
-
-### File Operations
-
-```bash
-# Upload a file to workspace
-POST /v1/workspaces/{workspace_id}/files
-Content-Type: multipart/form-data
-file=@./myfile.py&path=/workspace/myfile.py
-
-# Download a file
-GET /v1/workspaces/{workspace_id}/files?path=/workspace/output.csv
-
-# List files
-GET /v1/workspaces/{workspace_id}/files?dir=/workspace
-```
-
-### WebSocket Terminal
-
-```javascript
-// Connect to interactive terminal
-const ws = new WebSocket('ws://localhost:8080/v1/workspaces/{workspace_id}/terminal');
-
-ws.onmessage = (event) => {
-  term.write(event.data);  // xterm.js output
-};
-
-ws.send(JSON.stringify({ input: 'python --version\n' }));
-```
-
-### Python SDK (Quick Example)
-
-```python
-from nexus_sdk import NexusClient
-
-client = NexusClient(api_key="your-api-key", base_url="http://localhost:8080")
-
-# Create workspace
-ws = client.workspaces.create(
-    name="my-workspace",
-    image="nexus-sandbox:python311"
-)
-
-# Submit a multi-step task
-task = client.tasks.create(
-    workspace_id=ws.id,
-    task="Analyze the data.csv file, compute summary statistics, and generate a report."
-)
-
-# Poll for result
-result = client.tasks.wait(task.id)
-print(result.output)
-```
-
----
-
-##  Contributing
-
-Contributions are welcome. NEXUS is built on the belief that safe AI execution infrastructure should be open and community-driven.
-
-### Development Setup
-
-```bash
-# Fork and clone
-git clone https://github.com/yourusername/nexus.git
-cd nexus
-
-# Install development tools
-make install-dev-tools
-
-# Run tests
-make test                   # unit tests
-make test-integration       # integration tests (requires Docker)
-make lint                   # golangci-lint + ruff
-
-# Format code
-make fmt
-```
-
-### Contribution Areas
-
-| Area | Skills Needed | Good First Issue? |
-|------|--------------|------------------|
-| Go runtime | Go, Docker SDK |  Yes |
-| Python agent layer | Python, LangGraph |  Yes |
-| Policy engine | Go, TOML |  Yes |
-| Observability | OpenTelemetry, Prometheus |  Medium |
-| Kubernetes runtime | K8s, Helm |  Advanced |
-| Dashboard UI | Next.js, TypeScript |  Yes |
-| Documentation | Writing |  Yes |
-
-### Pull Request Guidelines
-
-1. **Fork** the repository and create a feature branch: `git checkout -b feat/your-feature`
-2. **Write tests** for new functionality — aim for >80% coverage on new code
-3. **Follow code style** — Go: `gofmt`, Python: `ruff`
-4. **Update documentation** — README, inline comments, and OpenAPI spec if API changes
-5. **Open a PR** with a clear description of what changed and why
-6. **Link an issue** if one exists
-
-### Commit Convention
-
-```
-feat: add container pooling for cold-start reduction
-fix: resolve session recovery race condition on restart  
-docs: update architecture diagram with agent coordinator
-perf: reduce Redis round-trips in task queue consumer
-security: enforce iptables rules before container start
-```
-
-### Reporting Issues
-
-Please use GitHub Issues with the appropriate label:
-
-- `bug` — something broken
-- `feature` — new capability request
-- `security` — **email maintainers directly** for security issues: security@nexus.dev
+1. Fork and branch: git checkout -b feat/your-feature
+2. Follow existing package boundaries — runtime/execution code belongs in internal/runtime, not scattered into handlers
+3. Add tests for new logic-bearing code (see internal/policy, internal/planner for examples)
+4. Run go build ./... and go vet ./... before opening a PR
+5. Be specific in commit messages and PR descriptions — state what changed and why
 
 ---
 
 <div align="center">
 
----
-
-**NEXUS** — *The runtime layer for the age of AI agents.*
-
-Built with security as infrastructure, not an afterthought.
-
-[⭐ Star this repo](https://github.com/yourusername/nexus) · [🐛 Report a Bug](https://github.com/yourusername/nexus/issues) · [💬 Discussions](https://github.com/yourusername/nexus/discussions)
+**NEXUS** — a runtime built and verified one proven claim at a time.
 
 </div>
